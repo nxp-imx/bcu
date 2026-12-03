@@ -5,149 +5,111 @@ on:
     tags:
       - 'bcu_*'
 
+permissions:
+  contents: read
+
 jobs:
   build:
     strategy:
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
-        configuration: [Release]
-        platform: ['x64']
+        include:
+          - os: ubuntu-latest
+            asset: bcu
+          - os: ubuntu-24.04-arm
+            asset: bcu_ubuntu_arm64
+          - os: macos-latest
+            asset: bcu_mac
+          - os: windows-latest
+            platform: x64
+            asset: bcu.exe
+          - os: windows-11-arm
+            platform: ARM64
+            asset: bcu_windows_arm64.exe
     runs-on: ${{ matrix.os }}
+    env:
+      CI_BUILD_VERSION: ${{ github.ref_name }}
+      BCU_ASSET: ${{ matrix.asset }}
 
     steps:
-      # Checkout code
-      - name: Checkout code
-        uses: actions/checkout@v3
+      - name: Checkout code and submodules
+        uses: actions/checkout@v6
+        with:
+          submodules: true
+          persist-credentials: false
 
-      # Initialize the sub-module
-      - name: Initialize submodules
-        run: git submodule update --init
-
-      # Install dependencies and build
       - name: Build with Ubuntu 20.04 Docker
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         run: |
-          echo $CI_BUILD_VERSION
-          # Use Docker to build in Ubuntu 20.04 environment
-          docker run --rm -v ${{ github.workspace }}:/workspace -w /workspace -e CI_BUILD_VERSION="$CI_BUILD_VERSION" -e DEBIAN_FRONTEND=noninteractive -e TZ=UTC ubuntu:20.04 bash -c "
-            apt-get update && 
-            apt-get install -y libyaml-dev libftdi1-dev libusb-1.0-0-dev libncurses5-dev cmake build-essential pkg-config git &&
-            git config --global --add safe.directory /workspace &&
-            cmake . &&
-            make
-          "
-          # The built binary should already be named 'bcu' for Linux
+          # The multi-arch image runs natively on each Ubuntu runner.
+          docker run --rm --volume "$GITHUB_WORKSPACE:/workspace" --workdir /workspace \
+            --env CI_BUILD_VERSION --env DEBIAN_FRONTEND=noninteractive --env TZ=UTC \
+            ubuntu:20.04 bash -euc '
+              apt-get update
+              apt-get install -y libyaml-dev libftdi1-dev libusb-1.0-0-dev libncurses5-dev cmake build-essential pkg-config git
+              git config --global --add safe.directory /workspace
+              cmake -S . -B build
+              cmake --build build --parallel
+            '
+          install -m 755 build/bcu "$BCU_ASSET"
 
-      - name: Install dependencies (macOS)
-        if: matrix.os == 'macos-latest'
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
         run: |
           brew update
           brew install pkgconfig libyaml libftdi libusb
-          pkg-config --list-all
+          brew_prefix=$(brew --prefix)
+          export PKG_CONFIG_PATH="$brew_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          cmake -S . -B build
+          cmake --build build --parallel
+          install -m 755 build/bcu_mac "$BCU_ASSET"
 
-      - name: Create env variables (Linux/macOS)
-        if: matrix.os != 'windows-latest'
+      - name: Set up MSBuild (Windows)
+        if: runner.os == 'Windows'
+        uses: microsoft/setup-msbuild@v3
+        with:
+          msbuild-architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          echo "CI_BUILD_VERSION=${{ github.ref_name }}" >> $GITHUB_ENV
+          msbuild Board_Control_Utilities.sln /p:Configuration=Release /p:Platform=${{ matrix.platform }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "${{ matrix.platform }}\Release\Board_Control_Utilities.exe" $env:BCU_ASSET
 
-      - name: Create env variables (Windows)
-        if: matrix.os == 'windows-latest'
-        run: |
-          echo "CI_BUILD_VERSION=${{ github.ref_name }}" >> $env:GITHUB_ENV
-
-      - name: Build (macOS)
-        if: matrix.os == 'macos-latest'
-        run: |
-          echo $CI_BUILD_VERSION
-          # Use pkg-config from homebrew
-          export PKG_CONFIG_PATH="$(brew --prefix)/lib/pkgconfig:$PKG_CONFIG_PATH"
-          cmake .
-          make
-          # Rename the binary for macOS
-          if [ -f "bcu" ]; then
-            mv bcu bcu_mac
-          fi
-
-      # Windows build
-      - name: Windows setup selection
-        uses: microsoft/setup-msbuild@v1.1
-        if: matrix.os == 'windows-latest'
-
-      - name: Build step2 (Windows)
-        if: matrix.os == 'windows-latest'
-        run: |
-          echo $env.CI_BUILD_VERSION
-          msbuild /p:Configuration=${{ matrix.configuration }} /p:PlatformToolset=v143 /p:Platform=${{ matrix.platform }} Board_Control_Utilities.sln
-
-      - name: Copy Board_Control_Utilities.exe to bcu.exe
-        if: matrix.os == 'windows-latest'
-        run: |
-          if (Test-Path "${{ github.workspace }}\x64\Release\Board_Control_Utilities.exe") {
-            Copy-Item "${{ github.workspace }}\x64\Release\Board_Control_Utilities.exe" "${{ github.workspace }}\bcu.exe"
-          }
-
-      # Upload build artifacts
-      - name: Upload artifact (Ubuntu)
-        if: matrix.os == 'ubuntu-latest'
-        uses: actions/upload-artifact@v4
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v6
         with:
           name: bcu-artifacts-${{ github.run_id }}-${{ matrix.os }}
-          path: ${{ github.workspace }}/bcu
-
-      - name: Upload artifact (macOS)
-        if: matrix.os == 'macos-latest'
-        uses: actions/upload-artifact@v4
-        with:
-          name: bcu-artifacts-${{ github.run_id }}-${{ matrix.os }}
-          path: ${{ github.workspace }}/bcu_mac
-
-      - name: Upload artifact (Windows)
-        if: matrix.os == 'windows-latest'
-        uses: actions/upload-artifact@v4
-        with:
-          name: bcu-artifacts-${{ github.run_id }}-${{ matrix.os }}
-          path: ${{ github.workspace }}/bcu.exe
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
 
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      # Check out the code
-      - name: Checkout code
-        uses: actions/checkout@v3
-
-      # Download build artifacts for all OS
-      - name: Download artifacts (Ubuntu)
-        uses: actions/download-artifact@v4
+      - name: Download build artifacts
+        uses: actions/download-artifact@v7
         with:
-          name: bcu-artifacts-${{ github.run_id }}-ubuntu-latest
-          path: artifacts/ubuntu-latest
+          pattern: bcu-artifacts-${{ github.run_id }}-*
+          path: artifacts
+          merge-multiple: true
 
-      - name: Download artifacts (macOS)
-        uses: actions/download-artifact@v4
-        with:
-          name: bcu-artifacts-${{ github.run_id }}-macos-latest
-          path: artifacts/macos-latest
-
-      - name: Download artifacts (Windows)
-        uses: actions/download-artifact@v4
-        with:
-          name: bcu-artifacts-${{ github.run_id }}-windows-latest
-          path: artifacts/windows-latest
-
-      # GitHub Releases
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
-          release_name: Prebuild for ${{ github.ref_name }}
+          name: Prebuild for ${{ github.ref_name }}
           body: |
             Prebuild for commit ${{ github.sha }}
             Commit message: ${{ github.event.head_commit.message }}
           draft: true
+          fail_on_unmatched_files: true
           files: |
-            artifacts/ubuntu-latest/bcu
-            artifacts/macos-latest/bcu_mac
-            artifacts/windows-latest/bcu.exe
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            artifacts/bcu
+            artifacts/bcu_ubuntu_arm64
+            artifacts/bcu_mac
+            artifacts/bcu.exe
+            artifacts/bcu_windows_arm64.exe

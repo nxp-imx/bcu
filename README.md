@@ -18,6 +18,7 @@ ________________________________________________________________________________
 
  - Windows 10/11, 64bit
     - Need install FTDI Driver for Windows.
+    - On ARM64, download `bcu_windows_arm64.exe` from GitHub Releases and install the ARM64 [FTDI D2XX driver](https://ftdichip.com/drivers/d2xx-drivers/), which provides `ftd2xx.dll`.
     - Early Windows version(below 1.2.0) need install vs2017 redistribute package
 
  - Ubuntu 16.04 or above, or **all Linux distribution**, 64bit
@@ -38,6 +39,7 @@ ________________________________________________________________________________
  - Ubuntu 18.04 or above, 64bit, using binary provided from release page
     - Need install these libraries
       - $ sudo apt-get install libftdi1-2 libyaml-dev libconfuse-dev
+    - On Ubuntu 20.04 or later on ARM64, download `bcu_ubuntu_arm64` from GitHub Releases. Install `libftdi1-2`, `libyaml-0-2`, and `libusb-1.0-0`, then run `chmod +x bcu_ubuntu_arm64` before use.
     - If you do not want to run BCU as root in Linux, please follow the steps below to set the rules.
       - $ cd /etc/udev/rules.d/
       - $ sudo vim xx-ftdi.rules
