@@ -21,10 +21,10 @@ ________________________________________________________________________________
     - On ARM64, download `bcu_windows_arm64.exe` from GitHub Releases and install the ARM64 [FTDI D2XX driver](https://ftdichip.com/drivers/d2xx-drivers/), which provides `ftd2xx.dll`.
     - Early Windows version(below 1.2.0) need install vs2017 redistribute package
 
- - Ubuntu 16.04 or above, or **all Linux distribution**, 64bit
+ - Linux with snapd and support for the `core24` base (Ubuntu 24.04 runtime)
     - On Ubuntu with AppArmor, `sudo snap install --devmode bcu-nxp` installs the FTDI USB rule automatically. Run `bcu-nxp`; no alias or `snap connect` step is needed in devmode. Existing devmode installations get the rule on refresh.
     - `--devmode` relaxes the Snap sandbox. A strict install (`sudo snap install bcu-nxp`) does not install host rules. For USB use in strict mode, connect `sudo snap connect bcu-nxp:raw-usb` if it is not already connected. Use `sudo snap run bcu-nxp` or have an administrator provision the [FTDI udev rule](snap/local/udev/70-bcu-nxp-ftdi.rules) for non-root access.
-    - The rule grants access to the active local seat and members of `dialout`. For remote or headless sessions, make sure the account is in `dialout`, or run BCU with `sudo`. If the new permissions are not applied to an already connected device, reconnect it.
+    - The rule grants access to the active local seat and to members of `dialout`. For SSH or headless use on Ubuntu, if `id -nG` does not list `dialout`, run `sudo usermod -aG dialout "$USER"` once, then log out and back in. No `sudo` is needed to run BCU after that. If an already plugged-in FTDI device still does not get the new permissions, reconnect it.
 
  - Ubuntu 18.04 or above, 64bit, using binary provided from release page
     - Need install these libraries
