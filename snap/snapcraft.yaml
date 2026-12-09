@@ -30,12 +30,18 @@ description: |
   bcu, bcu-nxp, nxp-bcu
 license: BSD-3-Clause
 adopt-info: main
-assumes:
-  - command-chain
-base: core20
+base: core24
 # Keep strict metadata for Store releases; users can opt into --devmode.
 confinement: strict
 grade: stable
+
+# Keep all currently maintained Snap Store architectures. core24 has no i386 base.
+platforms:
+  amd64:
+  arm64:
+  armhf:
+  ppc64el:
+  s390x:
 
 parts:
   # Launcher programs to fix problems at runtime
@@ -52,35 +58,34 @@ parts:
   main:
     # Build the same checkout (and tag) as the packaging recipe.
     source: .
-    plugin: nil
+    plugin: cmake
     build-packages:
       - build-essential
-      - cmake
       - git
       - libftdi1-dev
       - libusb-1.0-0-dev
       - libyaml-dev
-      - libncurses5-dev
+      - libncurses-dev
       - pkg-config
     override-pull: |
       set -eu
-      snapcraftctl pull
-      if tag=$(git -C "$SNAPCRAFT_PROJECT_DIR" describe --tags --abbrev=0 --match 'bcu_[0-9]*' 2>/dev/null); then
+      craftctl default
+      if tag=$(git -C "$CRAFT_PROJECT_DIR" describe --tags --abbrev=0 --match 'bcu_[0-9]*' 2>/dev/null); then
         version=${tag#bcu_}
-      elif revision=$(git -C "$SNAPCRAFT_PROJECT_DIR" rev-parse --short HEAD 2>/dev/null); then
+      elif revision=$(git -C "$CRAFT_PROJECT_DIR" rev-parse --short HEAD 2>/dev/null); then
         version="0.0.0+git.$revision"
       else
         version=0.0.0
       fi
-      snapcraftctl set-version "$version"
+      craftctl set version="$version"
     override-build: |
       set -eu
-      cmake -S "$SNAPCRAFT_PART_SRC" -B "$SNAPCRAFT_PART_BUILD" \
+      cmake -S "$CRAFT_PART_SRC" -B "$CRAFT_PART_BUILD" \
         -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_INSTALL_PREFIX="$SNAPCRAFT_PART_INSTALL" \
-        -DBCU_VERSION_SOURCE_DIR="$SNAPCRAFT_PROJECT_DIR"
-      cmake --build "$SNAPCRAFT_PART_BUILD" --parallel "$SNAPCRAFT_PARALLEL_BUILD_COUNT"
-      cmake --install "$SNAPCRAFT_PART_BUILD"
+        -DCMAKE_INSTALL_PREFIX="$CRAFT_PART_INSTALL" \
+        -DBCU_VERSION_SOURCE_DIR="$CRAFT_PROJECT_DIR"
+      cmake --build "$CRAFT_PART_BUILD" --parallel "$CRAFT_PARALLEL_BUILD_COUNT"
+      cmake --install "$CRAFT_PART_BUILD"
     stage-packages:
       - libftdi1-2
       - libusb-1.0-0
@@ -93,19 +98,14 @@ parts:
 
 apps:
   bcu-nxp:
-    adapter: full
     command: bin/bcu
     command-chain:
       - bin/board-remote-control-utility-launch
-
+    plugs:
+      - home
+      - network
+      - raw-usb
     environment:
       # Snap runtime only ship C.UTF-8 locale
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
-
-plugs:
-  # Regular files access
-  home:
-    # read: all
-  network:
-  raw-usb:

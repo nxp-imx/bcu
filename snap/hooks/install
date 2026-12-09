@@ -20,8 +20,8 @@ if ! [ -r "$source_rule" ] || ! (umask 022; set -C; cat "$source_rule" > "$rule"
     exit 0
 fi
 
-# udevadm in core20 otherwise skips these commands inside the snap's mount
-# namespace. In devmode it can reach the host udev socket and matching sysfs nodes.
+# udevadm otherwise skips these commands inside the snap's mount namespace.
+# In devmode it can reach the host udev socket and matching sysfs nodes.
 if ! SYSTEMD_IGNORE_CHROOT=1 udevadm control --timeout=5 --reload-rules \
     || ! SYSTEMD_IGNORE_CHROOT=1 udevadm trigger --action=change --subsystem-match=usb \
         --attr-match=idVendor=0403 --attr-match=idProduct=6011; then
