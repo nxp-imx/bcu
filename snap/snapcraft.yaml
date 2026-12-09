@@ -33,6 +33,7 @@ adopt-info: main
 assumes:
   - command-chain
 base: core20
+# Keep strict metadata for Store releases; users can opt into --devmode.
 confinement: strict
 grade: stable
 
@@ -42,49 +43,53 @@ parts:
     source: snap/local/launchers
     plugin: dump
     organize:
-      '*': bin/
+      board-remote-control-utility-launch: bin/board-remote-control-utility-launch
+  udev-rules:
+    source: snap/local/udev
+    plugin: dump
+    organize:
+      70-bcu-nxp-ftdi.rules: usr/share/bcu/70-bcu-nxp-ftdi.rules
   main:
-    source: https://github.com/nxp-imx/bcu.git
-    source-depth: 50
-    build-snaps:
-      - cmake
+    # Build the same checkout (and tag) as the packaging recipe.
+    source: .
+    plugin: nil
     build-packages:
-      - gcc
-      - g++
-      - make
+      - build-essential
+      - cmake
+      - git
       - libftdi1-dev
       - libusb-1.0-0-dev
       - libyaml-dev
       - libncurses5-dev
-      - libconfuse-dev
       - pkg-config
-    plugin: nil
+    override-pull: |
+      set -eu
+      snapcraftctl pull
+      if tag=$(git -C "$SNAPCRAFT_PROJECT_DIR" describe --tags --abbrev=0 --match 'bcu_[0-9]*' 2>/dev/null); then
+        version=${tag#bcu_}
+      elif revision=$(git -C "$SNAPCRAFT_PROJECT_DIR" rev-parse --short HEAD 2>/dev/null); then
+        version="0.0.0+git.$revision"
+      else
+        version=0.0.0
+      fi
+      snapcraftctl set-version "$version"
     override-build: |
-      cmake ../src/ -DCMAKE_INSTALL_PREFIX:PATH=../install
-      make
-      make install
+      set -eu
+      cmake -S "$SNAPCRAFT_PART_SRC" -B "$SNAPCRAFT_PART_BUILD" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$SNAPCRAFT_PART_INSTALL" \
+        -DBCU_VERSION_SOURCE_DIR="$SNAPCRAFT_PROJECT_DIR"
+      cmake --build "$SNAPCRAFT_PART_BUILD" --parallel "$SNAPCRAFT_PARALLEL_BUILD_COUNT"
+      cmake --install "$SNAPCRAFT_PART_BUILD"
     stage-packages:
-      - lsb-release
-      - libftdi1-dev
-      - libyaml-0-2
+      - libftdi1-2
       - libusb-1.0-0
-    override-stage: |
-      set -xe
-      snapcraftctl stage
-      VERSION=$(cd ../project; git describe --tags --abbrev=0 | sed 's/^bcu_//')
-      snapcraftctl set-version "$VERSION"
-    filesets:
-      docs-copyright:
+      - libyaml-0-2
+    prime:
+      - bin/bcu
       - usr/share/doc/*/copyright
-      executables:
-      - bin/*
-      library-shared:
       - usr/lib/**/*.so*
       - lib/**/*.so*
-    prime:
-      - $docs-copyright
-      - $executables
-      - $library-shared
 
 apps:
   bcu-nxp:

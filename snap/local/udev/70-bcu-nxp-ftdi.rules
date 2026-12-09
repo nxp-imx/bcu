@@ -1,0 +1,3 @@
+# Allow dialout members and the active local seat to use BCU's FT4232H.
+# Load before 73-seat-late.rules applies the uaccess ACL.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0403", ATTR{idProduct}=="6011", GROUP="dialout", MODE="0660", TAG+="uaccess"

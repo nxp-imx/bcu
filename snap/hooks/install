@@ -1,4 +1,29 @@
-#!/bin/sh -e
+#!/bin/sh
 
-# Create a udev rules file
-sudo echo "SUBSYSTEMS==\"usb\", ATTRS{idVendor}==\"0403\", ATTRS{idProduct}==\"6011\", GROUP=\"dialout\", MODE=\"0660\"" > "/etc/udev/rules.d/bcu-nxp-ftdi.rules"
+# Keep the snap publishable to stable. Only provision the host rule when the
+# administrator opted into relaxed confinement (snap install --devmode).
+profile=$(cat /proc/self/attr/apparmor/current 2>/dev/null || cat /proc/self/attr/current 2>/dev/null) || exit 0
+case "$profile" in
+    "snap.${SNAP_INSTANCE_NAME:-${SNAP_NAME:-}}.hook."*" (complain)") ;;
+    *) exit 0 ;;
+esac
+
+source_rule="$SNAP/usr/share/bcu/70-bcu-nxp-ftdi.rules"
+rule=/etc/udev/rules.d/70-bcu-nxp-ftdi.rules
+
+# Do not overwrite a rule maintained by the administrator.
+if [ -e "$rule" ] || [ -L "$rule" ]; then
+    exit 0
+fi
+if ! [ -r "$source_rule" ] || ! (umask 022; set -C; cat "$source_rule" > "$rule"); then
+    printf '%s\n' 'bcu-nxp: could not install the FTDI udev rule.' >&2
+    exit 0
+fi
+
+# udevadm in core20 otherwise skips these commands inside the snap's mount
+# namespace. In devmode it can reach the host udev socket and matching sysfs nodes.
+if ! SYSTEMD_IGNORE_CHROOT=1 udevadm control --timeout=5 --reload-rules \
+    || ! SYSTEMD_IGNORE_CHROOT=1 udevadm trigger --action=change --subsystem-match=usb \
+        --attr-match=idVendor=0403 --attr-match=idProduct=6011; then
+    printf '%s\n' 'bcu-nxp: could not reapply udev rules; reconnect the FTDI device.' >&2
+fi

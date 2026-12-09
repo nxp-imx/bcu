@@ -39,7 +39,11 @@
 #endif
 #include "board.h"
 #include "bcu_parser.h"
+#ifdef _WIN32
 #include "version.h"
+#else
+#include <version.h>
+#endif
 
 enum yaml_now_status_type {
 	STATUS_CHECK_VERSION,
