@@ -1,0 +1,3 @@
+#!/bin/sh
+# Provision the rule for users upgrading an earlier devmode installation.
+exec "$SNAP/meta/hooks/install"

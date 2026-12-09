@@ -22,33 +22,15 @@ ________________________________________________________________________________
     - Early Windows version(below 1.2.0) need install vs2017 redistribute package
 
  - Ubuntu 16.04 or above, or **all Linux distribution**, 64bit
-    - Get it from the Snap Store:
-      - $ sudo snap install --devmode bcu-nxp; sudo snap alias bcu-nxp bcu
-    - If you do not want to run BCU as root in Linux, please follow the steps below to set the rules.
-      - $ cd /etc/udev/rules.d/
-      - $ sudo vim xx-ftdi.rules
-      - Add the line to this file: 
-      ```
-      SUBSYSTEMS=="usb", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6011", GROUP="dialout", MODE="0660"
-      ```
-      - Save the file
-      - Re-plug the debug wire
-    - To upgrade to the latest BCU version, please use this command: 
-      - $ sudo snap refresh bcu-nxp --devmode
+    - On Ubuntu with AppArmor, `sudo snap install --devmode bcu-nxp` installs the FTDI USB rule automatically. Run `bcu-nxp`; no alias or `snap connect` step is needed in devmode. Existing devmode installations get the rule on refresh.
+    - `--devmode` relaxes the Snap sandbox. A strict install (`sudo snap install bcu-nxp`) does not install host rules. For USB use in strict mode, connect `sudo snap connect bcu-nxp:raw-usb` if it is not already connected. Use `sudo snap run bcu-nxp` or have an administrator provision the [FTDI udev rule](snap/local/udev/70-bcu-nxp-ftdi.rules) for non-root access.
+    - The rule grants access to the active local seat and members of `dialout`. For remote or headless sessions, make sure the account is in `dialout`, or run BCU with `sudo`. If the new permissions are not applied to an already connected device, reconnect it.
 
  - Ubuntu 18.04 or above, 64bit, using binary provided from release page
     - Need install these libraries
       - $ sudo apt-get install libftdi1-2 libyaml-dev libconfuse-dev
     - On Ubuntu 20.04 or later on ARM64, download `bcu_ubuntu_arm64` from GitHub Releases. Install `libftdi1-2`, `libyaml-0-2`, and `libusb-1.0-0`, then run `chmod +x bcu_ubuntu_arm64` before use.
-    - If you do not want to run BCU as root in Linux, please follow the steps below to set the rules.
-      - $ cd /etc/udev/rules.d/
-      - $ sudo vim xx-ftdi.rules
-      - Add the line to this file: 
-      ```
-      SUBSYSTEMS=="usb", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6011", GROUP="dialout", MODE="0660"
-      ```
-      - Save the file
-      - Re-plug the debug wire
+    - For non-root USB access, install the [FTDI udev rule](snap/local/udev/70-bcu-nxp-ftdi.rules) in `/etc/udev/rules.d/`, reload the rules, and reconnect the FTDI device.
 
  - Mac OS 11.x Big Sur or above, x64
     - Need install Homebrew first

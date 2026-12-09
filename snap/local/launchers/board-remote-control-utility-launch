@@ -1,7 +1,10 @@
-# Run the command, if fails, check and present security confinement
-# warnings to the user
-if ! "${@}" \
-    && test "$(snapctl get disable-snap-confinement-warnings)" != true; then
+#!/bin/sh
+
+# Report disconnected interfaces on failure without masking the exit status.
+"$@"
+status=$?
+if [ "$status" -ne 0 ] \
+    && [ "$(snapctl get disable-snap-confinement-warnings)" != true ]; then
     snap_confinement_warning_triggered=false
     if ! snapctl is-connected home; then
         snap_confinement_warning_triggered=true
@@ -27,10 +30,11 @@ if ! "${@}" \
             1>&2
     fi
 
-    if test "${snap_confinement_warning_triggered}" == true; then
+    if [ "${snap_confinement_warning_triggered}" = true ]; then
         printf \
             "To disable these warnings, run the following command as root:\n\n    sudo snap set %s disable-snap-confinement-warnings=true\n\n" \
             "${SNAP_NAME}" \
             1>&2
     fi
 fi
+exit "$status"

@@ -1,9 +1,17 @@
-echo creating ${1}/version.h
+#!/bin/sh
+set -eu
 
-if [ "${CI_BUILD_VERSION}" = "" ];
-then
-	echo build not in appveyor
+output_dir=$1
+source_dir=${2:-$1}
+
+if version=$(git -C "$source_dir" describe --tags --long --match 'bcu_[0-9]*' 2>/dev/null); then
+    :
+elif [ -n "${CI_BUILD_VERSION:-}" ]; then
+    version=$CI_BUILD_VERSION
+elif revision=$(git -C "$source_dir" rev-parse --short HEAD 2>/dev/null); then
+    version="bcu_0.0.0-0-g$revision"
+else
+    version=bcu_0.0.0
 fi
 
-version=`git describe --tags --long`
-echo "#define GIT_VERSION \"$version\"" > ${1}/version.h
+printf '#define GIT_VERSION "%s"\n' "$version" > "$output_dir/version.h"

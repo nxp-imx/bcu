@@ -58,7 +58,6 @@
 #include "bcu_parser.h"
 #include "chip.h"
 #include "board.h"
-#include "version.h"
 #include "bcu_yaml.h"
 #include "bcu_ftdi_eeprom.h"
 
