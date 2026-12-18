@@ -666,6 +666,7 @@ void* ft4232h_eeprom_create(char* chip_specification, void* parent)
 		ftee->ftdi_info = &g_ftdi_info[1];
 #endif
 	ftee->eeprom_device.device.parent = parent;
+	ftee->eeprom_device.device.free = NULL;
 	ftee->eeprom_device.eeprom_read = ft4232h_eeprom_read;
 	ftee->eeprom_device.eeprom_write = ft4232h_eeprom_write;
 	ftee->eeprom_device.eeprom_erase = ft4232h_eeprom_erase;

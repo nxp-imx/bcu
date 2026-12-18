@@ -157,46 +157,28 @@ void get_chip_name(const char* chip_specification, char* chip_name, size_t size)
 
 void free_device_linkedlist_backward(struct device* ptr)
 {
-	void* delete_this;
-
 	while (ptr != NULL)
 	{
-		delete_this = ptr;
-		void* parent = ptr->parent;
-		if (parent == NULL) //if we have reached the end, the the device must be ftdi, so we must close and free the ftdidevice;
-		{
-			//printf("closing and freeing ftdi device\n");
-			struct device* ft = delete_this;
-			ft->free(ft);
-			return;
-		}
-		ptr = ptr->parent;
+		struct device* parent = ptr->parent;
 
-		free(delete_this);
+		if (parent == NULL && ptr->free != NULL)
+			ptr->free(ptr);
+		free(ptr);
+		ptr = parent;
 	}
-	return;
 }
 
 void free_device_linkedlist_forward(struct device* ptr)
 {
-	void* delete_this;
-
 	while (ptr != NULL)
 	{
-		delete_this = ptr;
-		void* parent = ptr->parent;
-		if (parent == NULL) //if the device has no parent, then the device must be ftdi, so we must close and free the ftdidevice;
-		{
-			// printf("closing and freeing ftdi device\n");
-			struct device* ft = delete_this;
-			ft->free(ft);
-		}
-		ptr = ptr->child;
+		struct device* child = ptr->child;
 
-		if (parent != NULL)
-			free(delete_this);
+		if (ptr->parent == NULL && ptr->free != NULL)
+			ptr->free(ptr);
+		free(ptr);
+		ptr = child;
 	}
-	return;
 }
 
 int get_chip_specification_by_chipname(char* path, char* chip_specification,
