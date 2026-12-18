@@ -2730,8 +2730,9 @@ struct board_info* get_board(char* board_name)
 {
 	int findflag = 0;
 	char board_tmp[30] = "";
+	size_t length = strlen(board_name);
 
-	if (strlen(board_name) == 0)
+	if (length == 0)
 	{
 		printf("\nmissing option <-board=>\n");
 		printf("\nOr use option <-auto> to find the board automatically\n");
@@ -2748,10 +2749,14 @@ struct board_info* get_board(char* board_name)
 	}
 	printf("board model %s is not supported", board_name);
 
-	strcpy(board_tmp, board_name);
-	for (int j = 0; j < strlen(board_name); j++)
+	if (length >= sizeof(board_tmp))
 	{
-		board_tmp[strlen(board_tmp) - j] = 0;
+		length = sizeof(board_tmp) - 1;
+	}
+	memcpy(board_tmp, board_name, length);
+	for (; length > 0; length--)
+	{
+		board_tmp[length] = '\0';
 		for (int i = 0; i < num_of_boards; i++)
 		{
 			if (strstr(board_list[i].name, board_tmp) != NULL)
