@@ -3857,39 +3857,56 @@ retry:
 		}
 
 #ifdef _WIN32
-		iDataNum = recv(client, recvbuf, 1024, 0);
+		iDataNum = recv(client, recvbuf, sizeof(recvbuf) - 1, 0);
 #else
-		iDataNum = recv(client, recvbuf, 1024, MSG_DONTWAIT);
+		iDataNum = recv(client, recvbuf, sizeof(recvbuf) - 1, MSG_DONTWAIT);
 #endif
 		if (iDataNum > 0)
 		{
+			recvbuf[iDataNum] = '\0';
 			// printf("Received data: [%s]\n", recvbuf);
 			if (strcmp(recvbuf, "data request") == 0)
 			{
-				printf("[%s] Data Request.\n", iso8601(logtime));
-				strcpy(sendbuf, "");
-
 				char time[32] = {0};
-				strcat(sendbuf, iso8601(time));
-				strcat(sendbuf, ";");
+				const char* timestamp = iso8601(time);
+				size_t offset = 0;
+
+				printf("[%s] Data Request.\n", iso8601(logtime));
+				sendbuf[0] = '\0';
+				if (timestamp != NULL)
+				{
+					int length = snprintf(sendbuf, sizeof(sendbuf),
+							      "%s;", timestamp);
+					if (length > 0 && (size_t)length < sizeof(sendbuf))
+						offset = (size_t)length;
+				}
 
 				for (int m = 0; m < n + 1; m++)
 				{
 					int k = get_power_index_by_showid(m, board);
+					char temp[32];
+					int length;
+
 					if (k < 0)
 						continue;
 					if (board->mappings[k].initinfo != 0)
 					{
-						strcat(sendbuf, board->mappings[k].name);
-						strcat(sendbuf, ":");
-						char temp[20] = {0};
-						sprintf(temp, "%lf", pavg_server[k]);
-						strcat(sendbuf, temp);
-						strcat(sendbuf, ";");
+						if (snprintf(temp, sizeof(temp), "%lf",
+							     pavg_server[k]) < 0)
+							continue;
+						length = snprintf(sendbuf + offset,
+								  sizeof(sendbuf) - offset,
+								  "%s:%s;",
+								  board->mappings[k].name,
+								  temp);
+						if (length < 0 ||
+						    (size_t)length >= sizeof(sendbuf) - offset)
+							break;
+						offset += (size_t)length;
 					}
 				}
-				
-				send(client, sendbuf, strlen(sendbuf), 0);
+
+				send(client, sendbuf, offset, 0);
 
 				for (int i = 0; i < MAX_NUMBER_OF_POWER; i++)
 				{
