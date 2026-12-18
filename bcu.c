@@ -1856,23 +1856,23 @@ static void monitor(struct options_setting* setting)
 		index++;
 	}
 	//ideally I should be able to use n as the size of array, but Visual studio does not allow variable length array declaration...
-	// so 100 maximum variable for now...I could use dynamic memory allocation instead, but then I will have to free it one by one in the end..
-	int name[MAX_NUMBER_OF_POWER];
-	double vnow[MAX_NUMBER_OF_POWER]; double vavg[MAX_NUMBER_OF_POWER]; double vmax[MAX_NUMBER_OF_POWER]; double vmin[MAX_NUMBER_OF_POWER];
-	double cnow[MAX_NUMBER_OF_POWER]; double cavg[MAX_NUMBER_OF_POWER]; double cmax[MAX_NUMBER_OF_POWER]; double cmin[MAX_NUMBER_OF_POWER];
-	double pnow[MAX_NUMBER_OF_POWER]; double pavg[MAX_NUMBER_OF_POWER]; double pmax[MAX_NUMBER_OF_POWER]; double pmin[MAX_NUMBER_OF_POWER];
-	double data_size[MAX_NUMBER_OF_POWER];
-	double cnow_fwrite[MAX_NUMBER_OF_POWER];
-	double pnow_fwrite[MAX_NUMBER_OF_POWER];
-	int sr_level[MAX_NUMBER_OF_POWER];
+	// so MAX_NUMBER_OF_MAPPING maximum variables for now...I could use dynamic memory allocation instead, but then I will have to free it one by one in the end..
+	int name[MAX_NUMBER_OF_MAPPING];
+	double vnow[MAX_NUMBER_OF_MAPPING]; double vavg[MAX_NUMBER_OF_MAPPING]; double vmax[MAX_NUMBER_OF_MAPPING]; double vmin[MAX_NUMBER_OF_MAPPING];
+	double cnow[MAX_NUMBER_OF_MAPPING]; double cavg[MAX_NUMBER_OF_MAPPING]; double cmax[MAX_NUMBER_OF_MAPPING]; double cmin[MAX_NUMBER_OF_MAPPING];
+	double pnow[MAX_NUMBER_OF_MAPPING]; double pavg[MAX_NUMBER_OF_MAPPING]; double pmax[MAX_NUMBER_OF_MAPPING]; double pmin[MAX_NUMBER_OF_MAPPING];
+	double data_size[MAX_NUMBER_OF_MAPPING];
+	double cnow_fwrite[MAX_NUMBER_OF_MAPPING];
+	double pnow_fwrite[MAX_NUMBER_OF_MAPPING];
+	int sr_level[MAX_NUMBER_OF_MAPPING];
 	int range_control = 0;
-	int range_level[MAX_NUMBER_OF_POWER] = {0};
-	double cur_range[MAX_NUMBER_OF_POWER];
-	double unused_range[MAX_NUMBER_OF_POWER];
+	int range_level[MAX_NUMBER_OF_MAPPING] = {0};
+	double cur_range[MAX_NUMBER_OF_MAPPING];
+	double unused_range[MAX_NUMBER_OF_MAPPING];
 	float degrees = 0;
 
 	//initialize
-	for (int i = 0; i < MAX_NUMBER_OF_POWER; i++)
+	for (int i = 0; i < MAX_NUMBER_OF_MAPPING; i++)
 	{
 		vavg[i] = 0; vmax[i] = 0; vmin[i] = 99999;
 		cavg[i] = 0; cmax[i] = 0; cmin[i] = 99999;
@@ -2710,7 +2710,7 @@ GET_PATH2:
 					if (((cnow[k] <= (min * scale)) && ((max * scale) == (cur_range[k] * scale))) ||
 					    ((cnow[k] >= (min * 0.95 * scale)) && ((min * scale) == (cur_range[k] * scale))))
 					{
-						if (k < n && k < MAX_NUMBER_OF_POWER && k >= 0)
+						if (k < MAX_NUMBER_OF_MAPPING && k >= 0)
 						{
 							strcpy(sr_name, "SR_");
 							if (board->mappings[name[k]].name == NULL)
@@ -3042,7 +3042,7 @@ GET_PATH4:
 			{
 				sr_index = get_power_index_by_showid((int)ch - 32 + 26, board);//is the ascii code for letter a
 			}
-			if (sr_index < n && sr_index < MAX_NUMBER_OF_POWER && sr_index >= 0)
+			if (sr_index < MAX_NUMBER_OF_MAPPING && sr_index >= 0)
 			{
 				strcpy(sr_name, "SR_");
 				if (board->mappings[name[sr_index]].name == NULL)
@@ -3385,25 +3385,25 @@ retry:
 		index++;
 	}
 	//ideally I should be able to use n as the size of array, but Visual studio does not allow variable length array declaration...
-	// so 100 maximum variable for now...I could use dynamic memory allocation instead, but then I will have to free it one by one in the end..
-	int name[MAX_NUMBER_OF_POWER];
-	double vnow[MAX_NUMBER_OF_POWER]; double vavg[MAX_NUMBER_OF_POWER]; double vmax[MAX_NUMBER_OF_POWER]; double vmin[MAX_NUMBER_OF_POWER];
-	double cnow[MAX_NUMBER_OF_POWER]; double cavg[MAX_NUMBER_OF_POWER]; double cmax[MAX_NUMBER_OF_POWER]; double cmin[MAX_NUMBER_OF_POWER];
-	double pnow[MAX_NUMBER_OF_POWER]; double pavg[MAX_NUMBER_OF_POWER]; double pmax[MAX_NUMBER_OF_POWER]; double pmin[MAX_NUMBER_OF_POWER];
-	double data_size[MAX_NUMBER_OF_POWER];
-	double pavg_server_data_size[MAX_NUMBER_OF_POWER];
-	double cnow_fwrite[MAX_NUMBER_OF_POWER];
-	double pnow_fwrite[MAX_NUMBER_OF_POWER];
-	int sr_level[MAX_NUMBER_OF_POWER];
+	// so MAX_NUMBER_OF_MAPPING maximum variables for now...I could use dynamic memory allocation instead, but then I will have to free it one by one in the end..
+	int name[MAX_NUMBER_OF_MAPPING];
+	double vnow[MAX_NUMBER_OF_MAPPING]; double vavg[MAX_NUMBER_OF_MAPPING]; double vmax[MAX_NUMBER_OF_MAPPING]; double vmin[MAX_NUMBER_OF_MAPPING];
+	double cnow[MAX_NUMBER_OF_MAPPING]; double cavg[MAX_NUMBER_OF_MAPPING]; double cmax[MAX_NUMBER_OF_MAPPING]; double cmin[MAX_NUMBER_OF_MAPPING];
+	double pnow[MAX_NUMBER_OF_MAPPING]; double pavg[MAX_NUMBER_OF_MAPPING]; double pmax[MAX_NUMBER_OF_MAPPING]; double pmin[MAX_NUMBER_OF_MAPPING];
+	double data_size[MAX_NUMBER_OF_MAPPING];
+	double pavg_server_data_size[MAX_NUMBER_OF_MAPPING];
+	double cnow_fwrite[MAX_NUMBER_OF_MAPPING];
+	double pnow_fwrite[MAX_NUMBER_OF_MAPPING];
+	int sr_level[MAX_NUMBER_OF_MAPPING];
 	int range_control = 0;
-	int range_level[MAX_NUMBER_OF_POWER] = {0};
-	double cur_range[MAX_NUMBER_OF_POWER];
-	double unused_range[MAX_NUMBER_OF_POWER];
-	double pavg_server[MAX_NUMBER_OF_POWER];
+	int range_level[MAX_NUMBER_OF_MAPPING] = {0};
+	double cur_range[MAX_NUMBER_OF_MAPPING];
+	double unused_range[MAX_NUMBER_OF_MAPPING];
+	double pavg_server[MAX_NUMBER_OF_MAPPING];
 
 
 	//initialize
-	for (int i = 0; i < MAX_NUMBER_OF_POWER; i++)
+	for (int i = 0; i < MAX_NUMBER_OF_MAPPING; i++)
 	{
 		vavg[i] = 0; vmax[i] = 0; vmin[i] = 99999;
 		cavg[i] = 0; cmax[i] = 0; cmin[i] = 99999;
@@ -3920,7 +3920,7 @@ retry:
 
 				send(client, sendbuf, offset, 0);
 
-				for (int i = 0; i < MAX_NUMBER_OF_POWER; i++)
+				for (int i = 0; i < MAX_NUMBER_OF_MAPPING; i++)
 				{
 					pavg_server[i] = 0;
 					pavg_server_data_size[i] = 0;

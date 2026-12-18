@@ -35,6 +35,7 @@
 
 #define MAX_PATH_LENGTH		800	//maximum path length allowed
 #define MAX_NUMBER_OF_POWER	100	//maximum number of power types
+#define MAX_NUMBER_OF_MAPPING	128	//maximum number of mappings per board
 #define MAX_NUMBER_OF_GROUP	10	//maximum number of power groups
 #define MAX_MAPPING_NAME_LENGTH	30	//maximum length of the name of the mapping
 #define MAX_BOOT_CONFIG_BYTE	30
