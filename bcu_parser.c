@@ -996,7 +996,6 @@ static int parse_group(int id, struct group* group_ptr, struct board_info* board
 	while (group_member_name != NULL)
 	{
 		// printf("member: %s\n", group_member_name);
-		int power_index = 0;
 		int mapping_index = 0;
 		int found = 0;
 		while (board->mappings[mapping_index].name != NULL)
@@ -1006,11 +1005,10 @@ static int parse_group(int id, struct group* group_ptr, struct board_info* board
 				if (strcmp(group_member_name, board->mappings[mapping_index].name) == 0)
 				{
 					found = 1;
-					group_ptr->member_index[group_ptr->num_of_members] = power_index;
+					group_ptr->member_index[group_ptr->num_of_members] = mapping_index;
 					group_ptr->num_of_members++;
 					break;
 				}
-				power_index++;
 			}
 
 			mapping_index++;

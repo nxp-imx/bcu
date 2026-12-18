@@ -213,6 +213,29 @@ static void test_custom_boot_config(void)
 	assert(setting.boot_config_hex[1] == 0x20);
 }
 
+static void test_group_member_mapping_index(void)
+{
+	struct mapping mappings[] = {
+		{"gpio", gpio, "", 0},
+		{"rail1", power, "", 0},
+		{"rail2", power, "", 0},
+		{NULL, 0, NULL, 0},
+	};
+	struct board_power_group power_groups[] = {
+		{"all", "rail2"},
+		{NULL, NULL},
+	};
+	struct board_info board = {
+		.mappings = mappings,
+		.power_groups = power_groups,
+	};
+	struct group groups[1] = {0};
+
+	assert(parse_groups(groups, &board) == 1);
+	assert(groups[0].num_of_members == 1);
+	assert(groups[0].member_index[0] == 2);
+}
+
 int main(void)
 {
 	test_board_lookup();
@@ -221,6 +244,7 @@ int main(void)
 	test_parameter_strings();
 	test_chip_specification_lookup();
 	test_custom_boot_config();
+	test_group_member_mapping_index();
 	puts("All regression tests passed.");
 	return 0;
 }

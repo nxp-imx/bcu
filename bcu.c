@@ -1857,7 +1857,6 @@ static void monitor(struct options_setting* setting)
 	}
 	//ideally I should be able to use n as the size of array, but Visual studio does not allow variable length array declaration...
 	// so MAX_NUMBER_OF_MAPPING maximum variables for now...I could use dynamic memory allocation instead, but then I will have to free it one by one in the end..
-	int name[MAX_NUMBER_OF_MAPPING];
 	double vnow[MAX_NUMBER_OF_MAPPING]; double vavg[MAX_NUMBER_OF_MAPPING]; double vmax[MAX_NUMBER_OF_MAPPING]; double vmin[MAX_NUMBER_OF_MAPPING];
 	double cnow[MAX_NUMBER_OF_MAPPING]; double cavg[MAX_NUMBER_OF_MAPPING]; double cmax[MAX_NUMBER_OF_MAPPING]; double cmin[MAX_NUMBER_OF_MAPPING];
 	double pnow[MAX_NUMBER_OF_MAPPING]; double pavg[MAX_NUMBER_OF_MAPPING]; double pmax[MAX_NUMBER_OF_MAPPING]; double pmin[MAX_NUMBER_OF_MAPPING];
@@ -1878,7 +1877,6 @@ static void monitor(struct options_setting* setting)
 		cavg[i] = 0; cmax[i] = 0; cmin[i] = 99999;
 		pavg[i] = 0; pmax[i] = 0; pmin[i] = 99999;
 		data_size[i] = 0;
-		name[i] = 0;
 	}
 	int previous_width = monitor_size(GET_COLUMN);
 #if 0
@@ -2191,17 +2189,14 @@ GET_PATH1:
 			continue;
 		//calculate the value and store them in array
 		int i = 0;//i is the index of all mappings
-		int j = 0;//j is the index of the power related mapping only
 		while (board->mappings[i].name != NULL)
 		{
 			if (board->mappings[i].type == power && board->mappings[i].initinfo != 0)
 			{
-				name[j] = i;
-
 				if (reset_flag == 1)
 				{
 					strcpy(sr_name, "SR_");
-					strcat(sr_name, board->mappings[name[j]].name);
+					strcat(sr_name, board->mappings[i].name);
 GET_PATH2:
 					if (get_path(sr_path, sr_name, board) != -1)
 					{
@@ -2221,21 +2216,21 @@ GET_PATH2:
 						get_gpiod(gd, &data);
 
 						if (data == 0)
-							sr_level[j] = 0;
+							sr_level[i] = 0;
 						else
-							sr_level[j] = 1;
+							sr_level[i] = 1;
 
 						if (strncmp(sr_name, "SR_", 3) == 0)
 						{
 							strcpy(sr_name, "SRD_");
-							strcat(sr_name, board->mappings[name[j]].name);
+							strcat(sr_name, board->mappings[i].name);
 							goto GET_PATH2;
 						}
 					}
 					else
 					{
 						if (strncmp(sr_name, "SRD_", 4) != 0)
-							sr_level[j] = -1;
+							sr_level[i] = -1;
 					}
 				}
 
@@ -2252,7 +2247,7 @@ GET_PATH2:
 				}
 				struct power_device* pd = end_point;
 
-				if(sr_level[j] == 0)
+				if(sr_level[i] == 0)
 					pd->switch_sensor(pd, 1);
 				else
 					pd->switch_sensor(pd, 0);
@@ -2266,88 +2261,85 @@ GET_PATH2:
 					voltage = 0;
 					current = 0;
 				}
-				cnow_fwrite[j] = current;
-				pnow_fwrite[j] = current * voltage;
+				cnow_fwrite[i] = current;
+				pnow_fwrite[i] = current * voltage;
 
 				if (range_control == 0)
 				{
-					range_level[j] = (char)(0 | range_level[j] << 4);  //mA
+					range_level[i] = (char)(0 | range_level[i] << 4);  //mA
 				}
 				else if (range_control == 2)
 				{
 					current *= 1000;
-					range_level[j] = (char)(1 | range_level[j] << 4);  //uA
+					range_level[i] = (char)(1 | range_level[i] << 4);  //uA
 				}
 				else
 				{
-					if ( (!(range_level[j] & 0xf) && cavg[j] < 1) || ((range_level[j] & 0xf) && cavg[j] < 1000))
+					if ( (!(range_level[i] & 0xf) && cavg[i] < 1) || ((range_level[i] & 0xf) && cavg[i] < 1000))
 					{
 						current *= 1000;
-						range_level[j] = (char)(1 | range_level[j] << 4);  //uA
+						range_level[i] = (char)(1 | range_level[i] << 4);  //uA
 					}
 					else
-						range_level[j] = (char)(0 | range_level[j] << 4);  //mA
+						range_level[i] = (char)(0 | range_level[i] << 4);  //mA
 				}
 
-				cur_range[j] = 100000.0 / pd->power_get_cur_res(pd);
-				unused_range[j] = 100000.0 / pd->power_get_unused_res(pd);
-				// cur_range[j] = pac_data[pd->power_get_group(pd) - 1].vsense[pd->power_get_sensor(pd) - 1];
+				cur_range[i] = 100000.0 / pd->power_get_cur_res(pd);
+				unused_range[i] = 100000.0 / pd->power_get_unused_res(pd);
+				// cur_range[i] = pac_data[pd->power_get_group(pd) - 1].vsense[pd->power_get_sensor(pd) - 1];
 
 				// printf("current %f\n", current);
 				double power = current * voltage;
-				vnow[j] = voltage;
-				cnow[j] = current;
-				pnow[j] = power;
-				if (range_level[j] == 0x0 || range_level[j] == 0x11)
+				vnow[i] = voltage;
+				cnow[i] = current;
+				pnow[i] = power;
+				if (range_level[i] == 0x0 || range_level[i] == 0x11)
 				{
-					vmin[j] = (voltage < vmin[j]) ? voltage : vmin[j];
-					cmin[j] = (current < cmin[j]) ? current : cmin[j];
-					pmin[j] = (power < pmin[j]) ? power : pmin[j];
-					vmax[j] = (voltage > vmax[j]) ? voltage : vmax[j];
-					cmax[j] = (current > cmax[j]) ? current : cmax[j];
-					pmax[j] = (power > pmax[j]) ? power : pmax[j];
-					vavg[j] = (data_size[j] * vavg[j] + voltage) / (double)(data_size[j] + 1);
-					pavg[j] = (data_size[j] * pavg[j] + power) / ((double)(data_size[j] + 1));
+					vmin[i] = (voltage < vmin[i]) ? voltage : vmin[i];
+					cmin[i] = (current < cmin[i]) ? current : cmin[i];
+					pmin[i] = (power < pmin[i]) ? power : pmin[i];
+					vmax[i] = (voltage > vmax[i]) ? voltage : vmax[i];
+					cmax[i] = (current > cmax[i]) ? current : cmax[i];
+					pmax[i] = (power > pmax[i]) ? power : pmax[i];
+					vavg[i] = (data_size[i] * vavg[i] + voltage) / (double)(data_size[i] + 1);
+					pavg[i] = (data_size[i] * pavg[i] + power) / ((double)(data_size[i] + 1));
 				}
-				else if (range_level[j] == 0x01)
+				else if (range_level[i] == 0x01)
 				{
-					vmin[j] = (voltage < vmin[j]) ? voltage : vmin[j];
-					cmin[j] = (current < cmin[j] * 1000) ? current : cmin[j] * 1000;
-					pmin[j] = (power < pmin[j] * 1000) ? power : pmin[j] * 1000;
-					vmax[j] = (voltage > vmax[j]) ? voltage : vmax[j];
-					cmax[j] = (current > cmax[j] * 1000) ? current : cmax[j] * 1000;
-					pmax[j] = (power > pmax[j] * 1000) ? power : pmax[j] * 1000;
-					cavg[j] *= 1000;
-					vavg[j] = (data_size[j] * vavg[j] + voltage) / (double)(data_size[j] + 1);
-					pavg[j] = (data_size[j] * pavg[j] * 1000 + power) / ((double)(data_size[j] + 1));
+					vmin[i] = (voltage < vmin[i]) ? voltage : vmin[i];
+					cmin[i] = (current < cmin[i] * 1000) ? current : cmin[i] * 1000;
+					pmin[i] = (power < pmin[i] * 1000) ? power : pmin[i] * 1000;
+					vmax[i] = (voltage > vmax[i]) ? voltage : vmax[i];
+					cmax[i] = (current > cmax[i] * 1000) ? current : cmax[i] * 1000;
+					pmax[i] = (power > pmax[i] * 1000) ? power : pmax[i] * 1000;
+					cavg[i] *= 1000;
+					vavg[i] = (data_size[i] * vavg[i] + voltage) / (double)(data_size[i] + 1);
+					pavg[i] = (data_size[i] * pavg[i] * 1000 + power) / ((double)(data_size[i] + 1));
 				} 
-				else if (range_level[j] == 0x10)
+				else if (range_level[i] == 0x10)
 				{
-					vmin[j] = (voltage < vmin[j]) ? voltage : vmin[j];
-					cmin[j] = (current < cmin[j] / 1000) ? current : cmin[j] / 1000;
-					pmin[j] = (power < pmin[j] / 1000) ? power : pmin[j] / 1000;
-					vmax[j] = (voltage > vmax[j]) ? voltage : vmax[j];
-					cmax[j] = (current > cmax[j] / 1000) ? current : cmax[j] / 1000;
-					pmax[j] = (power > pmax[j] / 1000) ? power : pmax[j] / 1000;
-					cavg[j] /= 1000;
-					vavg[j] = (data_size[j] * vavg[j] + voltage) / (double)(data_size[j] + 1);
-					pavg[j] = (data_size[j] * pavg[j] / 1000 + power) / ((double)(data_size[j] + 1));
+					vmin[i] = (voltage < vmin[i]) ? voltage : vmin[i];
+					cmin[i] = (current < cmin[i] / 1000) ? current : cmin[i] / 1000;
+					pmin[i] = (power < pmin[i] / 1000) ? power : pmin[i] / 1000;
+					vmax[i] = (voltage > vmax[i]) ? voltage : vmax[i];
+					cmax[i] = (current > cmax[i] / 1000) ? current : cmax[i] / 1000;
+					pmax[i] = (power > pmax[i] / 1000) ? power : pmax[i] / 1000;
+					cavg[i] /= 1000;
+					vavg[i] = (data_size[i] * vavg[i] + voltage) / (double)(data_size[i] + 1);
+					pavg[i] = (data_size[i] * pavg[i] / 1000 + power) / ((double)(data_size[i] + 1));
 				}
 
 				if (setting->use_rms)
 				{
-					cavg[j] = sqrt((data_size[j] * cavg[j] * cavg[j] + current * current) / (double)(data_size[j] + 1));
-					pavg[j] = cavg[j] * vavg[j];
+					cavg[i] = sqrt((data_size[i] * cavg[i] * cavg[i] + current * current) / (double)(data_size[i] + 1));
+					pavg[i] = cavg[i] * vavg[i];
 				}
 				else
-					cavg[j] = (data_size[j] * cavg[j] + current) / (double)(data_size[j] + 1);
+					cavg[i] = (data_size[i] * cavg[i] + current) / (double)(data_size[i] + 1);
 
-				data_size[j] = data_size[j] + 1;
+				data_size[i] = data_size[i] + 1;
 
-				j++;
 			}
-			else
-				j++;
 			i++;
 		}
 
@@ -2594,7 +2586,7 @@ GET_PATH2:
 				if (pavg[k] == 0 && times > 5)
 					continue;
 
-				//printf("%-10s|",board->mappings[name[k]].name);
+				//printf("%-10s|",board->mappings[k].name);
 				printf("%s", g_vt_default);
 				if (sr_level[k] > -1)
 				{
@@ -2610,7 +2602,7 @@ GET_PATH2:
 
 				if (range_level[k] == 0x01 || range_level[k] == 0x11)
 					printf("*");
-				printfpadding(board->mappings[name[k]].name, max_length);
+				printfpadding(board->mappings[k].name, max_length);
 
 				printf("%s", g_vt_green);
 				if (!(range_level[k] == 0x01 || range_level[k] == 0x11) && range_control)
@@ -2713,9 +2705,9 @@ GET_PATH2:
 						if (k < MAX_NUMBER_OF_MAPPING && k >= 0)
 						{
 							strcpy(sr_name, "SR_");
-							if (board->mappings[name[k]].name == NULL)
+							if (board->mappings[k].name == NULL)
 								return;
-							strcat(sr_name, board->mappings[name[k]].name);
+							strcat(sr_name, board->mappings[k].name);
 GET_PATH4:
 							if (get_path(sr_path, sr_name, board) != -1)
 							{
@@ -2742,7 +2734,7 @@ GET_PATH4:
 							if (strncmp(sr_name, "SR_", 3) == 0)
 							{
 								strcpy(sr_name, "SRD_");
-								strcat(sr_name, board->mappings[name[k]].name);
+								strcat(sr_name, board->mappings[k].name);
 								goto GET_PATH4;
 							}
 						}
@@ -3045,9 +3037,9 @@ GET_PATH4:
 			if (sr_index < MAX_NUMBER_OF_MAPPING && sr_index >= 0)
 			{
 				strcpy(sr_name, "SR_");
-				if (board->mappings[name[sr_index]].name == NULL)
+				if (board->mappings[sr_index].name == NULL)
 					return;
-				strcat(sr_name, board->mappings[name[sr_index]].name);
+				strcat(sr_name, board->mappings[sr_index].name);
 GET_PATH3:
 				if (get_path(sr_path, sr_name, board) != -1)
 				{
@@ -3074,7 +3066,7 @@ GET_PATH3:
 				if (strncmp(sr_name, "SR_", 3) == 0)
 				{
 					strcpy(sr_name, "SRD_");
-					strcat(sr_name, board->mappings[name[sr_index]].name);
+					strcat(sr_name, board->mappings[sr_index].name);
 					goto GET_PATH3;
 				}
 			}
@@ -3386,7 +3378,6 @@ retry:
 	}
 	//ideally I should be able to use n as the size of array, but Visual studio does not allow variable length array declaration...
 	// so MAX_NUMBER_OF_MAPPING maximum variables for now...I could use dynamic memory allocation instead, but then I will have to free it one by one in the end..
-	int name[MAX_NUMBER_OF_MAPPING];
 	double vnow[MAX_NUMBER_OF_MAPPING]; double vavg[MAX_NUMBER_OF_MAPPING]; double vmax[MAX_NUMBER_OF_MAPPING]; double vmin[MAX_NUMBER_OF_MAPPING];
 	double cnow[MAX_NUMBER_OF_MAPPING]; double cavg[MAX_NUMBER_OF_MAPPING]; double cmax[MAX_NUMBER_OF_MAPPING]; double cmin[MAX_NUMBER_OF_MAPPING];
 	double pnow[MAX_NUMBER_OF_MAPPING]; double pavg[MAX_NUMBER_OF_MAPPING]; double pmax[MAX_NUMBER_OF_MAPPING]; double pmin[MAX_NUMBER_OF_MAPPING];
@@ -3411,7 +3402,6 @@ retry:
 		pavg_server[i] = 0;
 		data_size[i] = 0;
 		pavg_server_data_size[i] = 0;
-		name[i] = 0;
 	}
 	int previous_width = monitor_size(GET_COLUMN);
 
@@ -3674,17 +3664,14 @@ retry:
 			continue;
 		//calculate the value and store them in array
 		int i = 0;//i is the index of all mappings
-		int j = 0;//j is the index of the power related mapping only
 		while (board->mappings[i].name != NULL)
 		{
 			if (board->mappings[i].type == power && board->mappings[i].initinfo != 0)
 			{
-				name[j] = i;
-
 				if (reset_flag == 1)
 				{
 					strcpy(sr_name, "SR_");
-					strcat(sr_name, board->mappings[name[j]].name);
+					strcat(sr_name, board->mappings[i].name);
 					if (get_path(sr_path, sr_name, board) != -1)
 					{
 						end_point = build_device_linkedlist_smart(&head, sr_path, head, previous_path);
@@ -3703,13 +3690,13 @@ retry:
 						get_gpiod(gd, &data);
 
 						if (data == 0)
-							sr_level[j] = 0;
+							sr_level[i] = 0;
 						else
-							sr_level[j] = 1;
+							sr_level[i] = 1;
 					}
 					else
 					{
-						sr_level[j] = -1;
+						sr_level[i] = -1;
 					}
 				}
 
@@ -3726,7 +3713,7 @@ retry:
 				}
 				struct power_device* pd = end_point;
 				
-				if(sr_level[j] == 0)
+				if(sr_level[i] == 0)
 					pd->switch_sensor(pd, 1);
 				else
 					pd->switch_sensor(pd, 0);
@@ -3735,90 +3722,87 @@ retry:
 				int sensor = pd->power_get_sensor(pd) - 1;
 				voltage = pac_data[group].vbus[sensor] - (pac_data[group].vsense[sensor] / 1000000);
 				current = pac_data[group].vsense[sensor] / pd->power_get_cur_res(pd);
-				cnow_fwrite[j] = current;
-				pnow_fwrite[j] = current * voltage;
+				cnow_fwrite[i] = current;
+				pnow_fwrite[i] = current * voltage;
 
 				if (range_control == 0)
 				{
-					range_level[j] = (char)(0 | range_level[j] << 4);  //mA
+					range_level[i] = (char)(0 | range_level[i] << 4);  //mA
 				}
 				else if (range_control == 2)
 				{
 					current *= 1000;
-					range_level[j] = (char)(1 | range_level[j] << 4);  //uA
+					range_level[i] = (char)(1 | range_level[i] << 4);  //uA
 				}
 				else
 				{
-					if ( (!(range_level[j] & 0xf) && cavg[j] < 1) || ((range_level[j] & 0xf) && cavg[j] < 1000))
+					if ( (!(range_level[i] & 0xf) && cavg[i] < 1) || ((range_level[i] & 0xf) && cavg[i] < 1000))
 					{
 						current *= 1000;
-						range_level[j] = (char)(1 | range_level[j] << 4);  //uA
+						range_level[i] = (char)(1 | range_level[i] << 4);  //uA
 					}
 					else
-						range_level[j] = (char)(0 | range_level[j] << 4);  //mA
+						range_level[i] = (char)(0 | range_level[i] << 4);  //mA
 				}
 
-				cur_range[j] = 100000.0 / pd->power_get_cur_res(pd);
-				unused_range[j] = 100000.0 / pd->power_get_unused_res(pd);
-				// cur_range[j] = pac_data[pd->power_get_group(pd) - 1].vsense[pd->power_get_sensor(pd) - 1];
+				cur_range[i] = 100000.0 / pd->power_get_cur_res(pd);
+				unused_range[i] = 100000.0 / pd->power_get_unused_res(pd);
+				// cur_range[i] = pac_data[pd->power_get_group(pd) - 1].vsense[pd->power_get_sensor(pd) - 1];
 
 				// printf("current %f\n", current);
 				double power = current * voltage;
-				vnow[j] = voltage;
-				cnow[j] = current;
-				pnow[j] = power;
-				pavg_server[j] = (pavg_server_data_size[j] * pavg_server[j] + power) / ((double)(pavg_server_data_size[j] + 1));
-				if (range_level[j] == 0x0 || range_level[j] == 0x11)
+				vnow[i] = voltage;
+				cnow[i] = current;
+				pnow[i] = power;
+				pavg_server[i] = (pavg_server_data_size[i] * pavg_server[i] + power) / ((double)(pavg_server_data_size[i] + 1));
+				if (range_level[i] == 0x0 || range_level[i] == 0x11)
 				{
-					vmin[j] = (voltage < vmin[j]) ? voltage : vmin[j];
-					cmin[j] = (current < cmin[j]) ? current : cmin[j];
-					pmin[j] = (power < pmin[j]) ? power : pmin[j];
-					vmax[j] = (voltage > vmax[j]) ? voltage : vmax[j];
-					cmax[j] = (current > cmax[j]) ? current : cmax[j];
-					pmax[j] = (power > pmax[j]) ? power : pmax[j];
-					vavg[j] = (data_size[j] * vavg[j] + voltage) / (double)(data_size[j] + 1);
-					pavg[j] = (data_size[j] * pavg[j] + power) / ((double)(data_size[j] + 1));
+					vmin[i] = (voltage < vmin[i]) ? voltage : vmin[i];
+					cmin[i] = (current < cmin[i]) ? current : cmin[i];
+					pmin[i] = (power < pmin[i]) ? power : pmin[i];
+					vmax[i] = (voltage > vmax[i]) ? voltage : vmax[i];
+					cmax[i] = (current > cmax[i]) ? current : cmax[i];
+					pmax[i] = (power > pmax[i]) ? power : pmax[i];
+					vavg[i] = (data_size[i] * vavg[i] + voltage) / (double)(data_size[i] + 1);
+					pavg[i] = (data_size[i] * pavg[i] + power) / ((double)(data_size[i] + 1));
 				}
-				else if (range_level[j] == 0x01)
+				else if (range_level[i] == 0x01)
 				{
-					vmin[j] = (voltage < vmin[j]) ? voltage : vmin[j];
-					cmin[j] = (current < cmin[j] * 1000) ? current : cmin[j] * 1000;
-					pmin[j] = (power < pmin[j] * 1000) ? power : pmin[j] * 1000;
-					vmax[j] = (voltage > vmax[j]) ? voltage : vmax[j];
-					cmax[j] = (current > cmax[j] * 1000) ? current : cmax[j] * 1000;
-					pmax[j] = (power > pmax[j] * 1000) ? power : pmax[j] * 1000;
-					cavg[j] *= 1000;
-					vavg[j] = (data_size[j] * vavg[j] + voltage) / (double)(data_size[j] + 1);
-					pavg[j] = (data_size[j] * pavg[j] * 1000 + power) / ((double)(data_size[j] + 1));
+					vmin[i] = (voltage < vmin[i]) ? voltage : vmin[i];
+					cmin[i] = (current < cmin[i] * 1000) ? current : cmin[i] * 1000;
+					pmin[i] = (power < pmin[i] * 1000) ? power : pmin[i] * 1000;
+					vmax[i] = (voltage > vmax[i]) ? voltage : vmax[i];
+					cmax[i] = (current > cmax[i] * 1000) ? current : cmax[i] * 1000;
+					pmax[i] = (power > pmax[i] * 1000) ? power : pmax[i] * 1000;
+					cavg[i] *= 1000;
+					vavg[i] = (data_size[i] * vavg[i] + voltage) / (double)(data_size[i] + 1);
+					pavg[i] = (data_size[i] * pavg[i] * 1000 + power) / ((double)(data_size[i] + 1));
 				} 
-				else if (range_level[j] == 0x10)
+				else if (range_level[i] == 0x10)
 				{
-					vmin[j] = (voltage < vmin[j]) ? voltage : vmin[j];
-					cmin[j] = (current < cmin[j] / 1000) ? current : cmin[j] / 1000;
-					pmin[j] = (power < pmin[j] / 1000) ? power : pmin[j] / 1000;
-					vmax[j] = (voltage > vmax[j]) ? voltage : vmax[j];
-					cmax[j] = (current > cmax[j] / 1000) ? current : cmax[j] / 1000;
-					pmax[j] = (power > pmax[j] / 1000) ? power : pmax[j] / 1000;
-					cavg[j] /= 1000;
-					vavg[j] = (data_size[j] * vavg[j] + voltage) / (double)(data_size[j] + 1);
-					pavg[j] = (data_size[j] * pavg[j] / 1000 + power) / ((double)(data_size[j] + 1));
+					vmin[i] = (voltage < vmin[i]) ? voltage : vmin[i];
+					cmin[i] = (current < cmin[i] / 1000) ? current : cmin[i] / 1000;
+					pmin[i] = (power < pmin[i] / 1000) ? power : pmin[i] / 1000;
+					vmax[i] = (voltage > vmax[i]) ? voltage : vmax[i];
+					cmax[i] = (current > cmax[i] / 1000) ? current : cmax[i] / 1000;
+					pmax[i] = (power > pmax[i] / 1000) ? power : pmax[i] / 1000;
+					cavg[i] /= 1000;
+					vavg[i] = (data_size[i] * vavg[i] + voltage) / (double)(data_size[i] + 1);
+					pavg[i] = (data_size[i] * pavg[i] / 1000 + power) / ((double)(data_size[i] + 1));
 				}
 
 				if (setting->use_rms)
 				{
-					cavg[j] = sqrt((data_size[j] * cavg[j] * cavg[j] + current * current) / (double)(data_size[j] + 1));
-					pavg[j] = cavg[j] * vavg[j];
+					cavg[i] = sqrt((data_size[i] * cavg[i] * cavg[i] + current * current) / (double)(data_size[i] + 1));
+					pavg[i] = cavg[i] * vavg[i];
 				}
 				else
-					cavg[j] = (data_size[j] * cavg[j] + current) / (double)(data_size[j] + 1);
+					cavg[i] = (data_size[i] * cavg[i] + current) / (double)(data_size[i] + 1);
 
-				data_size[j] = data_size[j] + 1;
-				pavg_server_data_size[j] = pavg_server_data_size[j] + 1;
+				data_size[i] = data_size[i] + 1;
+				pavg_server_data_size[i] = pavg_server_data_size[i] + 1;
 
-				j++;
 			}
-			else
-				j++;
 			i++;
 		}
 
