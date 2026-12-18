@@ -462,176 +462,111 @@ void* at24c01_s32n79_rcon_create(char* chip_specification, void* parent)
 }
 
 //////////////////////////PCA9548//////////////////////////////////
-void* pca9548_create(char* chip_specification, void* parent)
+static int i2c_mux_read(void* mux, unsigned char* data_buffer, int is_nack, int type)
 {
-	struct pca9548* pca = (struct pca9548*)malloc(sizeof(struct pca9548));
-	if (pca == NULL)
+	struct i2c_mux* pca = mux;
+	struct i2c_device* parent = (void*)pca->i2c_device.device.parent;
+	parent->i2c_read(parent, data_buffer, is_nack, type);
+	return 0;
+}
+
+static int i2c_mux_readn(void* mux, unsigned char* data_buffer, int type, int len)
+{
+	struct i2c_mux* pca = mux;
+	struct i2c_device* parent = (void*)pca->i2c_device.device.parent;
+	parent->i2c_readn(parent, data_buffer, type, len);
+	return 0;
+}
+
+static int i2c_mux_write(void* mux, unsigned char data, int type)
+{
+	struct i2c_mux* pca = mux;
+	struct i2c_device* parent = (void*)pca->i2c_device.device.parent;
+	return parent->i2c_write(parent, data, type);
+}
+
+static int i2c_mux_start(void* mux)
+{
+	struct i2c_mux* pca = mux;
+	struct i2c_device* parent = (void*)pca->i2c_device.device.parent;
+	parent->i2c_start(parent);
+	return 0;
+}
+
+static int i2c_mux_stop(void* mux)
+{
+	struct i2c_mux* pca = mux;
+	struct i2c_device* parent = (void*)pca->i2c_device.device.parent;
+	parent->i2c_stop(parent);
+	return 0;
+}
+
+static int i2c_mux_set_channel(struct i2c_mux* mux)
+{
+	struct i2c_device* parent = (void*)mux->i2c_device.device.parent;
+	unsigned char addr_plus_write = mux->addr << 1;
+	unsigned char change_channel_cmd;
+	int status;
+
+	if (mux->cmd_base)
+		change_channel_cmd = mux->cmd_base | mux->channel;
+	else
+		change_channel_cmd = 1 << mux->channel;
+
+	parent->i2c_start(parent);
+	status = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_PCA9548);
+	if (status)
+	{
+		printf("oh no! no ack received!\n");
+		if (mux->check_ack)
+		{
+			parent->i2c_stop(parent);
+			return -10;
+		}
+	}
+	parent->i2c_write(parent, change_channel_cmd, I2C_TYPE_PCA9548);
+	parent->i2c_stop(parent);
+
+	return 0;
+}
+
+static void* i2c_mux_create(char* chip_specification, void* parent,
+			    int cmd_base, int check_ack, int fail_on_select)
+{
+	struct i2c_mux* mux = calloc(1, sizeof(struct i2c_mux));
+	if (mux == NULL)
 	{
 		printf("malloc failed\n");
 		return NULL;
 	}
-	pca->i2c_device.device.parent = parent;
-	pca->i2c_device.i2c_read = pca9548_read;
-	pca->i2c_device.i2c_readn = pca9548_readn;
-	pca->i2c_device.i2c_write = pca9548_write;
-	pca->i2c_device.i2c_start = pca9548_start;
-	pca->i2c_device.i2c_stop = pca9548_stop;
-	pca->channel = extract_parameter_value(chip_specification, "channel");
-	pca->addr = extract_parameter_value(chip_specification, "addr");
-	pca9548_set_channel(pca);
-	//printf("pca9548 created!\n");
-	return pca;
-}
-
-int pca9548_read(void* pca9548, unsigned char* data_buffer, int is_nack, int type)
-{
-	struct pca9548* pca = pca9548;
-	struct i2c_device* parent = (void*)pca->i2c_device.device.parent;
-	parent->i2c_read(parent, data_buffer, is_nack, type);
-	return 0;
-}
-
-int pca9548_readn(void* pca9548, unsigned char* data_buffer, int type, int len)
-{
-	struct pca9548* pca = pca9548;
-	struct i2c_device* parent = (void*)pca->i2c_device.device.parent;
-	parent->i2c_readn(parent, data_buffer, type, len);
-	return 0;
-}
-
-int pca9548_write(void* pca9548, unsigned char data, int type)
-{
-	struct pca9548* pca = pca9548;
-	struct i2c_device* parent = (void*)pca->i2c_device.device.parent;
-	return 	parent->i2c_write(parent, data, type);
-}
-
-int pca9548_start(void* pca9548)
-{
-	struct pca9548* pca = pca9548;
-	struct i2c_device* parent = (void*)pca->i2c_device.device.parent;
-	parent->i2c_start(parent);
-	return 0;
-}
-
-int pca9548_stop(void* pca9548)
-{
-	struct pca9548* pca = pca9548;
-	struct i2c_device* parent = (void*)pca->i2c_device.device.parent;
-	parent->i2c_stop(parent);
-	return 0;
-}
-
-int pca9548_set_channel(struct pca9548* pca9548)
-{
-	//my observation is that we must wait for 20ms from last set_channel to guarantee sucessfully switch
-	//msleep(20);
-	struct pca9548* pca = pca9548;
-	struct i2c_device* parent = (void*)pca->i2c_device.device.parent;
-	unsigned char addr_plus_write = pca->addr << 1;
-	unsigned char change_channel_cmd = 1 << (pca->channel);
-
-	int status;
-	parent->i2c_start(parent);
-	status = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_PCA9548);
-	if (status)
-	{
-		printf("oh no! no ack received!\n");
-	}
-	parent->i2c_write(parent, change_channel_cmd, I2C_TYPE_PCA9548);
-	parent->i2c_stop(parent);
-
-	return 0;
-}
-
-//////////////////////////PCA9847//////////////////////////////////
-void* pca9847_create(char* chip_specification, void* parent)
-{
-	struct pca9847* pca = calloc(1, sizeof(struct pca9847));
-
-	if (pca == NULL)
-	{
-		printf("failed to create pca9847 struct ...\n");
-		return NULL;
-	}
-	pca->i2c_device.device.parent = parent;
-	pca->i2c_device.i2c_read = pca9847_read;
-	pca->i2c_device.i2c_readn = pca9847_readn;
-	pca->i2c_device.i2c_write = pca9847_write;
-	pca->i2c_device.i2c_start = pca9847_start;
-	pca->i2c_device.i2c_stop = pca9847_stop;
-	pca->channel = extract_parameter_value(chip_specification, "channel");
-	pca->addr = extract_parameter_value(chip_specification, "addr");
-	if (pca9847_set_channel(pca))
+	mux->i2c_device.device.parent = parent;
+	mux->i2c_device.i2c_read = i2c_mux_read;
+	mux->i2c_device.i2c_readn = i2c_mux_readn;
+	mux->i2c_device.i2c_write = i2c_mux_write;
+	mux->i2c_device.i2c_start = i2c_mux_start;
+	mux->i2c_device.i2c_stop = i2c_mux_stop;
+	mux->channel = extract_parameter_value(chip_specification, "channel");
+	mux->addr = extract_parameter_value(chip_specification, "addr");
+	mux->cmd_base = cmd_base;
+	mux->check_ack = check_ack;
+	if (i2c_mux_set_channel(mux) && fail_on_select)
 	{
 		printf("pca9847: failed to select channel %d on the mux at 0x%x\n",
-		       pca->channel, pca->addr);
-		free(pca);
+		       mux->channel, mux->addr);
+		free(mux);
 		return NULL;
 	}
-
-	return pca;
+	return mux;
 }
 
-int pca9847_read(void* pca9847, unsigned char* data_buffer, int is_nack, int type)
+void* pca9548_create(char* chip_specification, void* parent)
 {
-	struct pca9847* pca = pca9847;
-	struct i2c_device* parent = (void*)pca->i2c_device.device.parent;
-	parent->i2c_read(parent, data_buffer, is_nack, type);
-	return 0;
+	return i2c_mux_create(chip_specification, parent, 0, 0, 0);
 }
 
-int pca9847_readn(void* pca9847, unsigned char* data_buffer, int type, int len)
+void* pca9847_create(char* chip_specification, void* parent)
 {
-	struct pca9847* pca = pca9847;
-	struct i2c_device* parent = (void*)pca->i2c_device.device.parent;
-	parent->i2c_readn(parent, data_buffer, type, len);
-	return 0;
-}
-
-int pca9847_write(void* pca9847, unsigned char data, int type)
-{
-	struct pca9847* pca = pca9847;
-	struct i2c_device* parent = (void*)pca->i2c_device.device.parent;
-	return 	parent->i2c_write(parent, data, type);
-}
-
-int pca9847_start(void* pca9847)
-{
-	struct pca9847* pca = pca9847;
-	struct i2c_device* parent = (void*)pca->i2c_device.device.parent;
-	parent->i2c_start(parent);
-	return 0;
-}
-
-int pca9847_stop(void* pca9847)
-{
-	struct pca9847* pca = pca9847;
-	struct i2c_device* parent = (void*)pca->i2c_device.device.parent;
-	parent->i2c_stop(parent);
-	return 0;
-}
-
-int pca9847_set_channel(struct pca9847* pca9847)
-{
-	struct pca9847* pca = pca9847;
-	struct i2c_device* parent = (void*)pca->i2c_device.device.parent;
-	unsigned char addr_plus_write = pca->addr << 1;
-	unsigned char change_channel_cmd = 0X08 | (pca->channel);
-	int status;
-
-	parent->i2c_start(parent);
-	status = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_PCA9548);
-	if (status)
-	{
-		printf("oh no! no ack received!\n");
-		parent->i2c_stop(parent);
-		return -10;
-	}
-	parent->i2c_write(parent, change_channel_cmd, I2C_TYPE_PCA9548);
-	parent->i2c_stop(parent);
-
-	return 0;
+	return i2c_mux_create(chip_specification, parent, 0x08, 1, 1);
 }
 
 //////////////////////////pca9847 i2c mux on S32N79RDB//////////////////////////////////
@@ -642,8 +577,7 @@ void* pca9847_s32n79_i2cmux_create(char* chip_specification, void* parent)
 	pcal->gpio_device.gpio_write(&pcal->gpio_device, 0x04);
 	msleep(100); // stabilize the line
 
-	struct pca9847* pca = pca9847_create(chip_specification, parent);
-	return pca;
+	return pca9847_create(chip_specification, parent);
 }
 
 ////////////////////////////////ft4232h_eeprom///////////////////////////////////

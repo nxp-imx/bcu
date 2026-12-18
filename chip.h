@@ -167,33 +167,15 @@ int at24cxx_check_board(void* at24cxx);
 void* at24cxx_create(char* chip_specification, void* parent);
 void* at24c01_s32n79_rcon_create(char* chip_specification, void* parent);
 ///////////////////////////////////////////////////////////////////////
-struct pca9548 {
+struct i2c_mux {
 	struct i2c_device i2c_device;
 	int channel; //indicate which i2c channel to choose
 	int addr;
+	int cmd_base;
+	int check_ack;
 };
-int pca9548_read(void* pca9548, unsigned char* data_buffer, int is_nack, int type);
-int pca9548_readn(void* pca9548, unsigned char* data_buffer, int type, int len);
-int pca9548_write(void* pca9548, unsigned char data, int type);
-int pca9548_start(void* pca9548);
-int pca9548_stop(void* pca9548);
 void* pca9548_create(char* chip_specification, void* parent);
-
-int pca9548_set_channel(struct pca9548* pca9548);
-
-///////////////////////////////////////////////////////////////////////
-struct pca9847 {
-	struct i2c_device i2c_device;
-	int channel; //indicate which i2c channel to choose
-	int addr;
-};
-int pca9847_read(void* pca9847, unsigned char* data_buffer, int is_nack, int type);
-int pca9847_readn(void* pca9847, unsigned char* data_buffer, int type, int len);
-int pca9847_write(void* pca9847, unsigned char data, int type);
-int pca9847_start(void* pca9847);
-int pca9847_stop(void* pca9847);
 void* pca9847_create(char* chip_specification, void* parent);
-int pca9847_set_channel(struct pca9847* pca9847);
 void* pca9847_s32n79_i2cmux_create(char* chip_specification, void* parent);
 
 ///////////////////////////////////////////////////////////////////////
