@@ -4156,6 +4156,200 @@ static int release_pins_before_exit(struct options_setting* setting)
 	return 1;
 }
 
+static void cmd_lsgpio(struct options_setting *setting, int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	lsgpio(setting);
+}
+
+static void cmd_set_gpio(struct options_setting *setting, int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	set_gpio(setting);
+}
+
+static void cmd_get_gpio_level(struct options_setting *setting, int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	get_gpio_level(setting);
+}
+
+static void cmd_set_boot_mode(struct options_setting *setting, int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	set_boot_mode(setting);
+}
+
+static void cmd_get_boot_mode(struct options_setting *setting, int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	get_boot_mode(setting);
+}
+
+static void cmd_help(struct options_setting *setting, int argc, char **argv)
+{
+	(void)setting;
+	if (argc == 2)
+		print_help(NULL);
+	if (argc == 3)
+		print_help(argv[2]);
+}
+
+static void cmd_eeprom(struct options_setting *setting, int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	(void)eeprom(setting);
+}
+
+static void cmd_monitor(struct options_setting *setting, int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	monitor(setting);
+}
+
+static void cmd_server(struct options_setting *setting, int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	(void)server_monitor(setting);
+}
+
+static void cmd_get_temp(struct options_setting *setting, int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	get_temp(setting);
+}
+
+static void cmd_ptc_set_target(struct options_setting *setting, int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	ptc_set_target_temperature(setting);
+}
+
+static void cmd_ptc_set_curr_temp(struct options_setting *setting, int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	ptc_set_current_temperature(setting);
+}
+
+static void cmd_ptc_get_temp(struct options_setting *setting, int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	ptc_get_temperature(setting);
+}
+
+static void cmd_ptc_get_is_stable(struct options_setting *setting, int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	ptc_get_is_stable(setting);
+}
+
+static void cmd_ptc_get_is_enable(struct options_setting *setting, int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	ptc_get_is_enable(setting);
+}
+
+static void cmd_lsftdi(struct options_setting *setting, int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	(void)lsftdi(setting);
+}
+
+static void cmd_lsboard(struct options_setting *setting, int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	lsboard(setting);
+}
+
+static void cmd_lsbootmode(struct options_setting *setting, int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	(void)lsbootmode(setting, LSBOOTMODE_NSHOWID);
+}
+
+static void cmd_reset(struct options_setting *setting, int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	reset_board(setting);
+}
+
+static void cmd_onoff(struct options_setting *setting, int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	onoff_board(setting, setting->hold, INIT_NOW);
+}
+
+static void cmd_init(struct options_setting *setting, int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	(void)initialize(setting, DONT_RESET);
+}
+
+static void cmd_deinit(struct options_setting *setting, int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	deinitialize(setting);
+}
+
+static void cmd_version(struct options_setting *setting, int argc, char **argv)
+{
+	(void)setting;
+	(void)argc;
+	(void)argv;
+}
+
+struct command {
+	const char *name;
+	void (*handler)(struct options_setting *setting, int argc, char **argv);
+};
+
+static const struct command commands[] = {
+	{"lsgpio", cmd_lsgpio},
+	{"set_gpio", cmd_set_gpio},
+	{"get_level", cmd_get_gpio_level},
+	{"set_boot_mode", cmd_set_boot_mode},
+	{"get_boot_mode", cmd_get_boot_mode},
+	{"help", cmd_help},
+	{"eeprom", cmd_eeprom},
+	{"monitor", cmd_monitor},
+	{"server", cmd_server},
+	{"temp", cmd_get_temp},
+	{"ptc_set_target", cmd_ptc_set_target},
+	{"ptc_set_curr_temp", cmd_ptc_set_curr_temp},
+	{"ptc_get_temp", cmd_ptc_get_temp},
+	{"ptc_get_is_stable", cmd_ptc_get_is_stable},
+	{"ptc_get_is_enable", cmd_ptc_get_is_enable},
+	{"lsftdi", cmd_lsftdi},
+	{"lsboard", cmd_lsboard},
+	{"lsbootmode", cmd_lsbootmode},
+	{"reset", cmd_reset},
+	{"onoff", cmd_onoff},
+	{"init", cmd_init},
+	{"deinit", cmd_deinit},
+	{"version", cmd_version},
+};
+
 int main(int argc, char** argv)
 {
 	setbuf(stdin, NULL);
@@ -4419,101 +4613,19 @@ int main(int argc, char** argv)
 		break;
 	}
 
-	if (strcmp(cmd, "lsgpio") == 0)
+	const struct command *command = NULL;
+
+	for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++)
 	{
-		lsgpio(&setting);
+		if (strcmp(cmd, commands[i].name) == 0)
+		{
+			command = &commands[i];
+			break;
+		}
 	}
-	else if (strcmp(cmd, "set_gpio") == 0)
+	if (command != NULL)
 	{
-		set_gpio(&setting);
-	}
-	else if (strcmp(cmd, "get_level") == 0)
-	{
-		get_gpio_level(&setting);
-	}
-	else if (strcmp(cmd, "set_boot_mode") == 0)
-	{
-		set_boot_mode(&setting);
-	}
-	else if (strcmp(cmd, "get_boot_mode") == 0)
-	{
-		get_boot_mode(&setting);
-	}
-	else if (strcmp(cmd, "help") == 0)
-	{
-		if (argc == 2)
-			print_help(NULL);
-		if (argc == 3)
-			print_help(argv[2]);
-	}
-	else if (strcmp(cmd, "eeprom") == 0)
-	{
-		eeprom(&setting);
-	}
-	else if (strcmp(cmd, "monitor") == 0)
-	{
-		monitor(&setting);
-	}
-	else if (strcmp(cmd, "server") == 0)
-	{
-		server_monitor(&setting);
-	}
-	else if (strcmp(cmd, "temp") == 0)
-	{
-		get_temp(&setting);
-	}
-	else if (strcmp(cmd, "ptc_set_target") == 0)
-	{
-		ptc_set_target_temperature(&setting);
-	}
-	else if (strcmp(cmd, "ptc_set_curr_temp") == 0)
-	{
-		ptc_set_current_temperature(&setting);
-	}
-	else if (strcmp(cmd, "ptc_get_temp") == 0)
-	{
-		ptc_get_temperature(&setting);
-	}
-	else if (strcmp(cmd, "ptc_get_is_stable") == 0)
-	{
-		ptc_get_is_stable(&setting);
-	}
-	else if (strcmp(cmd, "ptc_get_is_enable") == 0)
-	{
-		ptc_get_is_enable(&setting);
-	}
-	else if (strcmp(cmd, "lsftdi") == 0)
-	{
-		lsftdi(&setting);
-	}
-	else if (strcmp(cmd, "lsboard") == 0)
-	{
-		lsboard(&setting);
-	}
-	else if (strcmp(cmd, "lsbootmode") == 0)
-	{
-		lsbootmode(&setting, LSBOOTMODE_NSHOWID);
-	}
-	else if (strcmp(cmd, "reset") == 0)
-	{
-		reset_board(&setting);
-	}
-	else if (strcmp(cmd, "onoff") == 0)
-	{
-		onoff_board(&setting, setting.hold, INIT_NOW);
-	}
-	else if (strcmp(cmd, "init") == 0)
-	{
-		initialize(&setting, DONT_RESET);
-	}
-	else if (strcmp(cmd, "deinit") == 0)
-	{
-		deinitialize(&setting);
-	}
-	else if (strcmp(cmd, "version") == 0)
-	{
-		// skip the version print, because it has been printed at the beginning
-		// print_version();
+		command->handler(&setting, argc, argv);
 	}
 	else
 	{
