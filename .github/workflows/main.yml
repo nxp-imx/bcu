@@ -2,8 +2,11 @@ name: BCU CI
 
 on:
   push:
+    branches:
+      - '**'
     tags:
       - 'bcu_*'
+  pull_request:
 
 permissions:
   contents: read
@@ -86,6 +89,7 @@ jobs:
 
   deploy:
     needs: build
+    if: startsWith(github.ref, 'refs/tags/bcu_')
     runs-on: ubuntu-latest
     permissions:
       contents: write
