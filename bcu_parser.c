@@ -544,29 +544,37 @@ int parse_options(char* cmd, int argc, char** argv, struct options_setting* sett
 		}
 		else if (strncmp(argv[i], "-dump=", 6) == 0 && strlen(argv[i]) > 6)
 		{
-			setting->dump = 1;
+			size_t len;
 
+			setting->dump = 1;
+			free(setting->dumpname);
 			setting->dumpname = strdup(input);
-			int len1 = strlen(setting->dumpname), len2 = strlen(".csv");
-			if (len1 == 0)
+			if (setting->dumpname == NULL)
+				return -1;
+			len = strlen(setting->dumpname);
+			if (len < strlen(".csv") ||
+			    strcmp(setting->dumpname + len - strlen(".csv"), ".csv") != 0)
 			{
-				free(setting->dumpname);
-				setting->dumpname = strdup("monitor_record.csv");
-			}
-			else
-			{
-				if(strcmp(setting->dumpname + len1 - len2, ".csv"))
+				char* dumpname = realloc(setting->dumpname,
+							 len + strlen(".csv") + 1);
+				if (dumpname == NULL)
 				{
-					setting->dumpname = realloc(setting->dumpname, strlen(setting->dumpname) + strlen(".csv") + 1);
-					strcat(setting->dumpname, ".csv");
+					free(setting->dumpname);
+					setting->dumpname = NULL;
+					return -1;
 				}
+				setting->dumpname = dumpname;
+				strcat(setting->dumpname, ".csv");
 			}
 			printf("dump data into %s file\n", setting->dumpname);
 		}
 		else if (strcmp(argv[i], "-dump") == 0)
 		{
 			setting->dump = 1;
+			free(setting->dumpname);
 			setting->dumpname = strdup("monitor_record.csv");
+			if (setting->dumpname == NULL)
+				return -1;
 			printf("dump data into %s file\n", setting->dumpname);
 		}
 		else if (strcmp(argv[i], "-pmt") == 0)
@@ -579,7 +587,10 @@ int parse_options(char* cmd, int argc, char** argv, struct options_setting* sett
 			if (!setting->dump)
 			{
 				setting->dump = 1;
+				free(setting->dumpname);
 				setting->dumpname = strdup("monitor_record.csv");
+				if (setting->dumpname == NULL)
+					return -1;
 				printf("dump data into %s file\n", setting->dumpname);
 			}
 		}
