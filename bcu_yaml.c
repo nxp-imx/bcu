@@ -307,7 +307,7 @@ int readConf(char* boardname, struct options_setting* setting)
 	int state = 0;
 	char* tk;
 	int now_status = -1;
-	struct board_info* now_board;
+	struct board_info* now_board = NULL;
 	char now_rail[MAX_MAPPING_NAME_LENGTH];
 	int group_id = 0;
 	char rs1[10], rs2[10];
