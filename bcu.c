@@ -4263,6 +4263,8 @@ int main(int argc, char** argv)
 
 	switch (parse_board_id_options(argc, argv, &setting))
 	{
+	case -1:
+		return EXIT_FAILURE;
 	case NO_BOARD_AND_ID:
 		ft_list_devices(location_id_str, &board_num, LIST_DEVICE_MODE_OUTPUT);
 
@@ -4588,4 +4590,3 @@ int main(int argc, char** argv)
 	printf("done\n");
 	return 0;
 }
-

@@ -300,7 +300,21 @@ void set_options_default(struct options_setting* setting)
 /*
  * parse the options entered in command line, stores them in the option_setting structure, which use for actual command
  */
-extern char GV_LOCATION_ID[];
+static int copy_option_string(char *dest, size_t size, const char *input,
+			      const char *option)
+{
+	size_t length = strlen(input);
+
+	if (length >= size)
+	{
+		fprintf(stderr, "%s value is too long (maximum %zu characters)\n",
+			option, size - 1);
+		return -1;
+	}
+	memcpy(dest, input, length + 1);
+	return 0;
+}
+
 int parse_board_id_options(int argc, char** argv, struct options_setting* setting)
 {
 	//find if the board model is specified first,
@@ -310,17 +324,25 @@ int parse_board_id_options(int argc, char** argv, struct options_setting* settin
 	{
 		//printf("parsing %s\n", argv[argc_count]);
 		char* begin = strchr(argv[argc_count], '=');
-		char* input = begin + 1;
+		char* input = begin ? begin + 1 : NULL;
 		if (strncmp(argv[argc_count], "-board=", 7) == 0 && strlen(argv[argc_count]) > 7)
 		{
-			strcpy(setting->board, input);
+			if (copy_option_string(setting->board, sizeof(setting->board),
+					       input, "-board") < 0)
+			{
+				return -1;
+			}
 			printf("board model is %s\n", setting->board);
 			// break;
 		}
 
 		if (strncmp(argv[argc_count], "-id=", 4) == 0 && strlen(argv[argc_count]) > 4)
 		{
-			strcpy(GV_LOCATION_ID, input);
+			if (copy_option_string(GV_LOCATION_ID, sizeof(GV_LOCATION_ID),
+					       input, "-id") < 0)
+			{
+				return -1;
+			}
 			// printf("location_id is %s\n", GV_LOCATION_ID);
 		}
 
@@ -413,16 +435,24 @@ int parse_options(char* cmd, int argc, char** argv, struct options_setting* sett
 	{
 		//printf("parsing %s\n", argv[i]);
 		char* begin = strchr(argv[i], '=');
-		char* input = begin + 1;
+		char* input = begin ? begin + 1 : NULL;
 
 		if (strncmp(argv[i], "-path=", strlen("-path=")) == 0 && strlen(argv[i]) > strlen("-path="))
 		{
-			strcpy(setting->path, input);
+			if (copy_option_string(setting->path, sizeof(setting->path),
+					       input, "-path") < 0)
+			{
+				return -1;
+			}
 			printf("set customized path as: %s\n", setting->path);
 		}
 		else if (strncmp(argv[i], "-id=", 4) == 0 && strlen(argv[i]) > 4)
 		{
-			strcpy(GV_LOCATION_ID, input);
+			if (copy_option_string(GV_LOCATION_ID, sizeof(GV_LOCATION_ID),
+					       input, "-id") < 0)
+			{
+				return -1;
+			}
 			printf("location_id is %s\n", GV_LOCATION_ID);
 		}
 		else if (strcmp(argv[i], "-auto") == 0)
@@ -583,12 +613,22 @@ int parse_options(char* cmd, int argc, char** argv, struct options_setting* sett
 		}
 		else if (strncmp(argv[i], "-brev=", 6) == 0 && strlen(argv[i]) > 6)
 		{
-			strcpy(setting->eeprom_board_rev, input);
+			if (copy_option_string((char *)setting->eeprom_board_rev,
+					       sizeof(setting->eeprom_board_rev),
+					       input, "-brev") < 0)
+			{
+				return -1;
+			}
 			printf("eeprom user board revision will be set to %s\n", setting->eeprom_board_rev);
 		}
 		else if (strncmp(argv[i], "-srev=", 6) == 0 && strlen(argv[i]) > 6)
 		{
-			strcpy(setting->eeprom_soc_rev, input);
+			if (copy_option_string((char *)setting->eeprom_soc_rev,
+					       sizeof(setting->eeprom_soc_rev),
+					       input, "-srev") < 0)
+			{
+				return -1;
+			}
 			printf("eeprom user soc revision will be set to %s\n", setting->eeprom_soc_rev);
 		}
 		else if (strcmp(argv[i], "-doc") == 0)
@@ -666,7 +706,12 @@ int parse_options(char* cmd, int argc, char** argv, struct options_setting* sett
 				if (strcmp(board->mappings[j].name, argv[i]) == 0)
 				{
 					found = 1;
-					strcpy(setting->gpio_name, argv[i]);
+					if (copy_option_string(setting->gpio_name,
+							       sizeof(setting->gpio_name),
+							       argv[i], "GPIO name") < 0)
+					{
+						return -1;
+					}
 					break;
 				}
 				j++;
