@@ -1702,25 +1702,48 @@ static int eeprom(struct options_setting* setting)
 #else
 #include <sys/ioctl.h>
 #include <termios.h>
+#include <unistd.h>
 #endif
+
+#ifdef _WIN32
+static void monitor_terminal_enter(void) {}
+static void monitor_terminal_leave(void) {}
+#else
+static struct termios saved_termios;
+static int terminal_mode_set;
+
+static void monitor_terminal_enter(void)
+{
+	struct termios term;
+
+	if (terminal_mode_set || tcgetattr(STDIN_FILENO, &term) == -1)
+		return;
+	saved_termios = term;
+	term.c_lflag &= ~ICANON;
+	if (tcsetattr(STDIN_FILENO, TCSANOW, &term) == -1)
+		return;
+	terminal_mode_set = 1;
+}
+
+static void monitor_terminal_leave(void)
+{
+	if (!terminal_mode_set)
+		return;
+	tcsetattr(STDIN_FILENO, TCSANOW, &saved_termios);
+	terminal_mode_set = 0;
+}
+#endif
+
 /*check if keyboard is hit*/
 static int kb_hit() 
 {
 #ifdef _WIN32
 	return _kbhit();
-#else	
-	struct termios term;
-	tcgetattr(0, &term);
-
-	struct termios term2 = term;
-	term2.c_lflag &= ~ICANON;
-	tcsetattr(0, TCSANOW, &term2);
-
+#else
 	int byteswaiting;
-	ioctl(0, FIONREAD, &byteswaiting);
 
-	tcsetattr(0, TCSANOW, &term);
-
+	if (ioctl(STDIN_FILENO, FIONREAD, &byteswaiting) < 0)
+		return 0;
 	return byteswaiting > 0;
 #endif
 }
@@ -1733,9 +1756,6 @@ static char catch_input_char()
 #ifdef _WIN32
 		ch = _getch();
 #else
-#ifdef __APPLE__
-		system("stty -icanon");
-#endif
 		ch = (char)getchar();
 #endif
 
@@ -2014,6 +2034,7 @@ GET_PATH1:
 	}
 
 	printf("%s", g_vt_clear);
+	monitor_terminal_enter();
 
 #if 1
 	unsigned long last_display = 0, now_display;
@@ -2990,6 +3011,7 @@ GET_PATH3:
 #endif
 	}
 
+	monitor_terminal_leave();
 	free_device_linkedlist_backward(end_point);
 	if (setting->dump == 1)
 	{
@@ -3065,6 +3087,7 @@ GET_PATH3:
 	return;
 
 err_out:
+	monitor_terminal_leave();
 	free_device_linkedlist_backward(end_point);
 	if (fptr)
 		fclose(fptr);
