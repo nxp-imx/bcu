@@ -1016,6 +1016,11 @@ int parse_groups(struct group* groups, struct board_info* board)
 
 	while (board->power_groups[num_of_groups].group_name != NULL)
 	{
+		if (num_of_groups >= MAX_NUMBER_OF_GROUP)
+		{
+			printf("too many power groups, max %d\n", MAX_NUMBER_OF_GROUP);
+			return -1;
+		}
 		num_of_groups++;
 	}
 

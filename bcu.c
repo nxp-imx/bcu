@@ -1715,6 +1715,7 @@ static void monitor(struct options_setting* setting)
 	char previous_path[MAX_PATH_LENGTH];
 	void* head = NULL;
 	void* end_point = NULL;
+	char (*pac193x_group_path)[MAX_PATH_LENGTH] = NULL;
 
 	double voltage = 0;
 	double current = 0;
@@ -1790,8 +1791,8 @@ static void monitor(struct options_setting* setting)
 		data_size[i] = 0;
 	}
 	//power groups
-	struct group groups[MAX_NUMBER_OF_POWER];
-	groups_init(groups, MAX_NUMBER_OF_POWER);
+	struct group groups[MAX_NUMBER_OF_GROUP];
+	groups_init(groups, MAX_NUMBER_OF_GROUP);
 
 	int num_of_groups = parse_groups(groups, board);
 	if (num_of_groups == -1)
@@ -1811,7 +1812,11 @@ static void monitor(struct options_setting* setting)
 	//get first channels of all groups of rails
 	int a = 0, pac_group_num = 0, last_pac_group = 0, pac_channel_num = 0;
 	struct pac193x_reg_data pac_data[MAX_NUMBER_OF_POWER];
-	char pac193x_group_path[MAX_NUMBER_OF_POWER][MAX_PATH_LENGTH];
+	pac193x_group_path = calloc(MAX_NUMBER_OF_POWER, sizeof(*pac193x_group_path));
+	if (pac193x_group_path == NULL) {
+		printf("monitor: failed to allocate group path table\n");
+		goto err_out;
+	}
 	while (board->mappings[a].name != NULL)
 	{
 		if (board->mappings[a].type == power && board->mappings[a].initinfo != 0) //-------------------------------------------------------------------------
@@ -2998,12 +3003,14 @@ GET_PATH3:
 	printf("%s", g_vt_clear);
 	printf("%s", g_vt_home);
 #endif
+	free(pac193x_group_path);
 	return;
 
 err_out:
 	free_device_linkedlist_backward(end_point);
 	if (fptr)
 		fclose(fptr);
+	free(pac193x_group_path);
 }
 
 #if defined(linux) || defined(__APPLE__)
@@ -3048,6 +3055,7 @@ static int server_monitor(struct options_setting* setting)
 	char previous_path[MAX_PATH_LENGTH];
 	void* head = NULL;
 	void* end_point = NULL;
+	char (*pac193x_group_path)[MAX_PATH_LENGTH] = NULL;
 
 	double voltage = 0;
 	double current = 0;
@@ -3254,8 +3262,8 @@ retry:
 		pavg_server_data_size[i] = 0;
 	}
 	//power groups
-	struct group groups[MAX_NUMBER_OF_POWER];
-	groups_init(groups, MAX_NUMBER_OF_POWER);
+	struct group groups[MAX_NUMBER_OF_GROUP];
+	groups_init(groups, MAX_NUMBER_OF_GROUP);
 
 	int num_of_groups = parse_groups(groups, board);
 	if (num_of_groups == -1)
@@ -3273,7 +3281,11 @@ retry:
 	//get first channels of all groups of rails
 	int a = 0, pac_group_num = 0, last_pac_group = 0, pac_channel_num = 0;
 	struct pac193x_reg_data pac_data[MAX_NUMBER_OF_POWER];
-	char pac193x_group_path[MAX_NUMBER_OF_POWER][MAX_PATH_LENGTH];
+	pac193x_group_path = calloc(MAX_NUMBER_OF_POWER, sizeof(*pac193x_group_path));
+	if (pac193x_group_path == NULL) {
+		printf("monitor: failed to allocate group path table\n");
+		goto err_out;
+	}
 	while (board->mappings[a].name != NULL)
 	{
 		if (board->mappings[a].type == power && board->mappings[a].initinfo != 0) //-------------------------------------------------------------------------
@@ -3714,6 +3726,8 @@ retry:
 		} else if (iDataNum == 0){
 			printf("[%s] Client disconnects! Stop collecting data...\n", iso8601(logtime));
 			ret = 2;
+			free(pac193x_group_path);
+			pac193x_group_path = NULL;
 			goto retry;
 		}
 
@@ -3795,12 +3809,14 @@ retry:
 		fclose(fptr);
 	}
 #endif
+	free(pac193x_group_path);
 	return 0;
 
 err_out:
 	free_device_linkedlist_backward(end_point);
 	if (fptr)
 		fclose(fptr);
+	free(pac193x_group_path);
 	return -1;
 }
 
