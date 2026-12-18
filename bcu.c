@@ -127,44 +127,6 @@ static void print_version()
 	printf("version %s\n", GIT_VERSION);
 }
 
-#if defined(linux)
-char* shellcmd(char* cmd, char* buff, int size)
-{
-	char temp[256];
-	FILE* fp = NULL;
-	int offset = 0;
-	int len;
-
-	fp = popen(cmd, "r");
-	if(fp == NULL)
-	{
-		return NULL;
-	}
-
-	while(fgets(temp, sizeof(temp), fp) != NULL)
-	{
-		len = strlen(temp);
-		if(offset + len < size)
-		{
-			strcpy(buff+offset, temp);
-			offset += len;
-		}
-		else
-		{
-			buff[offset] = 0;
-			break;
-		}
-	}
-
-	if(fp != NULL)
-	{
-		pclose(fp);
-	}
-
-	return buff;
-}
-#endif
-
 static void print_help(char* cmd)
 {
 	if (cmd == NULL) {
