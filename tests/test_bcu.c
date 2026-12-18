@@ -1,10 +1,49 @@
 // SPDX-License-Identifier: BSD-3-Clause
 /* Include the CLI to exercise internal helpers without exporting test APIs. */
 #define main bcu_cli_main
+#define build_device_linkedlist_forward test_build_device_linkedlist_forward
+#define free_device_linkedlist_backward test_free_device_linkedlist_backward
+#define ft4232h_i2c_remove_all test_ft4232h_i2c_remove_all
+#define bcu_eeprom_checkboard test_bcu_eeprom_checkboard
 #include "../bcu.c"
 #undef main
+#undef build_device_linkedlist_forward
+#undef free_device_linkedlist_backward
+#undef ft4232h_i2c_remove_all
+#undef bcu_eeprom_checkboard
 
 #include <assert.h>
+
+static struct eeprom_device mock_eeprom;
+static int mock_build_fails;
+static int mock_build_calls;
+static int mock_probe_status;
+
+void *test_build_device_linkedlist_forward(void **head, char *path)
+{
+	(void)path;
+	mock_build_calls++;
+	*head = mock_build_fails ? NULL : &mock_eeprom;
+	return *head;
+}
+
+void test_free_device_linkedlist_backward(struct device *device)
+{
+	assert(device == NULL || device == (struct device *)&mock_eeprom);
+}
+
+void test_ft4232h_i2c_remove_all(int enable_handler)
+{
+	(void)enable_handler;
+}
+
+int test_bcu_eeprom_checkboard(struct eeprom_device *device,
+			     struct ftdi_eeprom_user_area *data)
+{
+	assert(device == &mock_eeprom);
+	assert(data != NULL);
+	return mock_probe_status;
+}
 
 static void test_board_lookup(void)
 {
@@ -59,10 +98,38 @@ static void test_option_string_bounds(void)
 	GV_LOCATION_ID[0] = '\0';
 }
 
+static void test_optional_board_eeprom(void)
+{
+	struct mapping mappings[] = {
+		{"eeprom", bcu_eeprom, "/mock", 0},
+		{NULL, 0, NULL, 0},
+	};
+	struct ftdi_eeprom_user_area data = {0};
+	struct board_info board = {.mappings = mappings, .eeprom_data = &data};
+	int statuses[] = {0, -1, -10, -11};
+
+	mock_build_calls = 0;
+	assert(check_board_eeprom(get_board("imx93qsb"), 1) == 0);
+	assert(check_board_eeprom(get_board("imx8ulpwatchuwb"), 1) == 0);
+	assert(check_board_eeprom(get_board("imx93qsb"), 0) == -1);
+	assert(mock_build_calls == 0);
+	for (size_t i = 0; i < sizeof(statuses) / sizeof(statuses[0]); i++)
+	{
+		mock_probe_status = statuses[i];
+		assert(check_board_eeprom(&board, 1) == statuses[i]);
+		assert(check_board_eeprom(&board, 0) == (statuses[i] ? -1 : 0));
+	}
+	mock_build_fails = 1;
+	assert(check_board_eeprom(&board, 1) == -2);
+	assert(check_board_eeprom(&board, 0) == -2);
+	mock_build_fails = 0;
+}
+
 int main(void)
 {
 	test_board_lookup();
 	test_option_string_bounds();
+	test_optional_board_eeprom();
 	puts("All regression tests passed.");
 	return 0;
 }

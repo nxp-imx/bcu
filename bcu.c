@@ -3997,7 +3997,8 @@ int check_board_eeprom(struct board_info* board, int retmode)
 {
 	void* head = NULL;
 	void* end_point;
-	int status, j;
+	/* An explicitly selected board need not provide an EEPROM mapping. */
+	int status = 0, j;
 
 	j = 0;
 	while(board->mappings[j].name!=NULL)
