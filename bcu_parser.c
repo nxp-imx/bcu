@@ -231,6 +231,8 @@ void* build_device_linkedlist_forward(void** head, char* path)
 	struct device* current = NULL;
 	struct device* previous = NULL;
 
+	if (head != NULL)
+		*head = NULL;
 	if (path[0] == '/')
 		path++; //ignore the first '/'
 	if (strlen(path) < MAX_PATH_LENGTH)
@@ -256,6 +258,7 @@ void* build_device_linkedlist_forward(void** head, char* path)
 				if (current == NULL)
 				{
 					printf("failed to create %s data structure\n", chip_name);
+					free_device_linkedlist_backward(previous);
 					return NULL;
 				}
 				if (is_head)
@@ -274,7 +277,7 @@ void* build_device_linkedlist_forward(void** head, char* path)
 		if (!found)
 		{
 			printf("did not recognize chip '%s'\n", chip_name);
-			free_device_linkedlist_backward(current);
+			free_device_linkedlist_backward(previous);
 			return NULL;
 		}
 		chip_specification = strtok(NULL, "/");
@@ -912,6 +915,7 @@ void* build_device_linkedlist_smart(void** new_head, char* new_path, void* old_h
 		//printf("new shorter\n");		
 		free_device_linkedlist_forward(current);//free unwanted extra parts
 		*new_head = old_head;
+		previous->child = NULL;
 		return previous;
 
 	}
@@ -937,6 +941,8 @@ void* build_device_linkedlist_smart(void** new_head, char* new_path, void* old_h
 				if (current == NULL)
 				{
 					printf("failed to create %s data structure\n", chip_name);
+					free_device_linkedlist_forward(old_head);
+					*new_head = NULL;
 					return NULL;
 				}
 				current->child = NULL;
@@ -950,7 +956,8 @@ void* build_device_linkedlist_smart(void** new_head, char* new_path, void* old_h
 		if (!found)
 		{
 			printf("did not recognize chip '%s'\n", chip_name);
-			free_device_linkedlist_backward(current);
+			free_device_linkedlist_forward(old_head);
+			*new_head = NULL;
 			return NULL;
 		}
 		index++;
