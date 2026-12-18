@@ -313,6 +313,95 @@ static void test_board_table(void)
 	assert(get_boot_mode_offset(0x80) == 7);
 }
 
+static int close_enough(double a, double b)
+{
+	return fabs(a - b) < 1e-6;
+}
+
+static void test_rail_range(void)
+{
+	double current;
+
+	current = 5.0;
+	assert(rail_range_update(0x11, 0, 0.5, &current) == 0x10);
+	assert(current == 5.0);
+
+	current = 5.0;
+	assert(rail_range_update(0x00, 2, 10.0, &current) == 0x01);
+	assert(current == 5000.0);
+
+	current = 5.0;
+	assert(rail_range_update(0x11, 1, 999.0, &current) == 0x11);
+	assert(current == 5000.0);
+
+	current = 5.0;
+	assert(rail_range_update(0x11, 1, 1000.0, &current) == 0x10);
+	assert(current == 5.0);
+
+	current = 5.0;
+	assert(rail_range_update(0x00, 1, 0.5, &current) == 0x01);
+	assert(current == 5000.0);
+
+	current = 5.0;
+	assert(rail_range_update(0x00, 1, 2.0, &current) == 0x00);
+	assert(current == 5.0);
+}
+
+static void test_rail_stats(void)
+{
+	struct rail_stats stats;
+
+	rail_stats_init(&stats);
+	rail_stats_update(&stats, 1.0, 2.0, 2.0, 0x00, 0);
+	assert(close_enough(stats.vmin, 1.0));
+	assert(close_enough(stats.vmax, 1.0));
+	assert(close_enough(stats.vavg, 1.0));
+	assert(close_enough(stats.cmin, 2.0));
+	assert(close_enough(stats.cmax, 2.0));
+	assert(close_enough(stats.cavg, 2.0));
+	assert(close_enough(stats.pmin, 2.0));
+	assert(close_enough(stats.pmax, 2.0));
+	assert(close_enough(stats.pavg, 2.0));
+	assert(stats.data_size == 1);
+
+	rail_stats_update(&stats, 3.0, 4.0, 12.0, 0x00, 0);
+	assert(close_enough(stats.vmin, 1.0));
+	assert(close_enough(stats.vmax, 3.0));
+	assert(close_enough(stats.vavg, 2.0));
+	assert(close_enough(stats.cmin, 2.0));
+	assert(close_enough(stats.cmax, 4.0));
+	assert(close_enough(stats.cavg, 3.0));
+	assert(close_enough(stats.pmin, 2.0));
+	assert(close_enough(stats.pmax, 12.0));
+	assert(close_enough(stats.pavg, 7.0));
+	assert(stats.data_size == 2);
+
+	/* mA to uA switch scales accumulated statistics by 1000. */
+	rail_stats_update(&stats, 3.0, 4000.0, 12000.0, 0x01, 0);
+	assert(close_enough(stats.cmin, 2000.0));
+	assert(close_enough(stats.cmax, 4000.0));
+	assert(close_enough(stats.cavg, (2.0 * 3000.0 + 4000.0) / 3.0));
+	assert(close_enough(stats.pmin, 2000.0));
+	assert(close_enough(stats.pmax, 12000.0));
+	assert(close_enough(stats.pavg, (2.0 * 7000.0 + 12000.0) / 3.0));
+	assert(stats.data_size == 3);
+
+	/* uA to mA switch scales accumulated statistics back by 1000. */
+	rail_stats_update(&stats, 3.0, 3.0, 9.0, 0x10, 0);
+	assert(close_enough(stats.cmin, 2.0));
+	assert(close_enough(stats.cmax, 4.0));
+	assert(close_enough(stats.cavg, (3.0 * (10000.0 / 3.0) / 1000.0 + 3.0) / 4.0));
+	assert(close_enough(stats.pavg, (3.0 * ((2.0 * 7000.0 + 12000.0) / 3.0) / 1000.0 + 9.0) / 4.0));
+	assert(stats.data_size == 4);
+
+	/* RMS uses the accumulated mean square of the current. */
+	rail_stats_init(&stats);
+	rail_stats_update(&stats, 1.0, 2.0, 2.0, 0x00, 1);
+	rail_stats_update(&stats, 3.0, 4.0, 12.0, 0x00, 1);
+	assert(close_enough(stats.cavg, sqrt((4.0 + 16.0) / 2.0)));
+	assert(close_enough(stats.pavg, stats.cavg * stats.vavg));
+}
+
 int main(void)
 {
 	test_board_lookup();
@@ -324,6 +413,8 @@ int main(void)
 	test_group_member_mapping_index();
 	test_version_compare();
 	test_board_table();
+	test_rail_range();
+	test_rail_stats();
 	puts("All regression tests passed.");
 	return 0;
 }

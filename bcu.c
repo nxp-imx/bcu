@@ -1845,6 +1845,78 @@ static void rail_stats_init(struct rail_stats *stats)
 	stats->pmin = 99999;
 }
 
+enum rail_range {
+	RAIL_RANGE_MA = 0,
+	RAIL_RANGE_UA = 1,
+};
+
+/*
+ * Update the range history and scale the sample current. The history word
+ * keeps the previous range in the high nibble and the active range in the
+ * low nibble.
+ */
+static int rail_range_update(int range_level, int range_control,
+			     double avg_current, double *current)
+{
+	int previous = range_level & 0x0f;
+	int range;
+
+	if (range_control == 0)
+		range = RAIL_RANGE_MA;
+	else if (range_control == 2)
+		range = RAIL_RANGE_UA;
+	else if ((!previous && avg_current < 1.0) ||
+		 (previous && avg_current < 1000.0))
+		range = RAIL_RANGE_UA;
+	else
+		range = RAIL_RANGE_MA;
+
+	if (range == RAIL_RANGE_UA)
+		*current *= 1000.0;
+
+	return (previous << 4) | range;
+}
+
+static void rail_stats_update(struct rail_stats *stats, double voltage,
+			      double current, double power, int range_level,
+			      int use_rms)
+{
+	int previous = (range_level >> 4) & 0x0f;
+	int range = range_level & 0x0f;
+	double scale = 1.0;
+
+	if (previous != range)
+		scale = (range == RAIL_RANGE_UA) ? 1000.0 : 1.0 / 1000.0;
+
+	stats->cmin *= scale;
+	stats->cmax *= scale;
+	stats->cavg *= scale;
+	stats->pmin *= scale;
+	stats->pmax *= scale;
+	stats->pavg *= scale;
+
+	stats->vmin = (voltage < stats->vmin) ? voltage : stats->vmin;
+	stats->cmin = (current < stats->cmin) ? current : stats->cmin;
+	stats->pmin = (power < stats->pmin) ? power : stats->pmin;
+	stats->vmax = (voltage > stats->vmax) ? voltage : stats->vmax;
+	stats->cmax = (current > stats->cmax) ? current : stats->cmax;
+	stats->pmax = (power > stats->pmax) ? power : stats->pmax;
+	stats->vavg = (stats->data_size * stats->vavg + voltage) /
+		      (double)(stats->data_size + 1);
+	stats->pavg = (stats->data_size * stats->pavg + power) /
+		      ((double)(stats->data_size + 1));
+	if (use_rms) {
+		stats->cavg = sqrt((stats->data_size * stats->cavg * stats->cavg +
+				    current * current) /
+				   (double)(stats->data_size + 1));
+		stats->pavg = stats->cavg * stats->vavg;
+	} else {
+		stats->cavg = (stats->data_size * stats->cavg + current) /
+			      (double)(stats->data_size + 1);
+	}
+	stats->data_size += 1;
+}
+
 static int sample_core_init(struct sample_core *core,
 			    struct options_setting *setting,
 			    struct board_info *board)
@@ -2135,20 +2207,10 @@ SR_PATH2:
 		core->cnow_fwrite[i] = current;
 		core->pnow_fwrite[i] = current * voltage;
 
-		if (core->range_control == 0) {
-			core->range_level[i] = (char)(0 | core->range_level[i] << 4);
-		} else if (core->range_control == 2) {
-			current *= 1000;
-			core->range_level[i] = (char)(1 | core->range_level[i] << 4);
-		} else {
-			if ((!(core->range_level[i] & 0xf) && core->stats[i].cavg < 1) ||
-			    ((core->range_level[i] & 0xf) && core->stats[i].cavg < 1000)) {
-				current *= 1000;
-				core->range_level[i] = (char)(1 | core->range_level[i] << 4);
-			} else {
-				core->range_level[i] = (char)(0 | core->range_level[i] << 4);
-			}
-		}
+		core->range_level[i] = rail_range_update(core->range_level[i],
+							 core->range_control,
+							 core->stats[i].cavg,
+							 &current);
 
 		core->cur_range[i] = 100000.0 / pd->power_get_cur_res(pd);
 		core->unused_range[i] = 100000.0 / pd->power_get_unused_res(pd);
@@ -2160,53 +2222,8 @@ SR_PATH2:
 		core->pavg_server[i] =
 			(core->pavg_server_data_size[i] * core->pavg_server[i] + power) /
 			((double)(core->pavg_server_data_size[i] + 1));
-		struct rail_stats *stats = &core->stats[i];
-		if (core->range_level[i] == 0x0 || core->range_level[i] == 0x11) {
-			stats->vmin = (voltage < stats->vmin) ? voltage : stats->vmin;
-			stats->cmin = (current < stats->cmin) ? current : stats->cmin;
-			stats->pmin = (power < stats->pmin) ? power : stats->pmin;
-			stats->vmax = (voltage > stats->vmax) ? voltage : stats->vmax;
-			stats->cmax = (current > stats->cmax) ? current : stats->cmax;
-			stats->pmax = (power > stats->pmax) ? power : stats->pmax;
-			stats->vavg = (stats->data_size * stats->vavg + voltage) /
-				      (double)(stats->data_size + 1);
-			stats->pavg = (stats->data_size * stats->pavg + power) /
-				      ((double)(stats->data_size + 1));
-		} else if (core->range_level[i] == 0x01) {
-			stats->vmin = (voltage < stats->vmin) ? voltage : stats->vmin;
-			stats->cmin = (current < stats->cmin * 1000) ? current : stats->cmin * 1000;
-			stats->pmin = (power < stats->pmin * 1000) ? power : stats->pmin * 1000;
-			stats->vmax = (voltage > stats->vmax) ? voltage : stats->vmax;
-			stats->cmax = (current > stats->cmax * 1000) ? current : stats->cmax * 1000;
-			stats->pmax = (power > stats->pmax * 1000) ? power : stats->pmax * 1000;
-			stats->cavg *= 1000;
-			stats->vavg = (stats->data_size * stats->vavg + voltage) /
-				      (double)(stats->data_size + 1);
-			stats->pavg = (stats->data_size * stats->pavg * 1000 + power) /
-				      ((double)(stats->data_size + 1));
-		} else if (core->range_level[i] == 0x10) {
-			stats->vmin = (voltage < stats->vmin) ? voltage : stats->vmin;
-			stats->cmin = (current < stats->cmin / 1000) ? current : stats->cmin / 1000;
-			stats->pmin = (power < stats->pmin / 1000) ? power : stats->pmin / 1000;
-			stats->vmax = (voltage > stats->vmax) ? voltage : stats->vmax;
-			stats->cmax = (current > stats->cmax / 1000) ? current : stats->cmax / 1000;
-			stats->pmax = (power > stats->pmax / 1000) ? power : stats->pmax / 1000;
-			stats->cavg /= 1000;
-			stats->vavg = (stats->data_size * stats->vavg + voltage) /
-				      (double)(stats->data_size + 1);
-			stats->pavg = (stats->data_size * stats->pavg / 1000 + power) /
-				      ((double)(stats->data_size + 1));
-		}
-		if (setting->use_rms) {
-			stats->cavg = sqrt((stats->data_size * stats->cavg * stats->cavg +
-					    current * current) /
-					   (double)(stats->data_size + 1));
-			stats->pavg = stats->cavg * stats->vavg;
-		} else {
-			stats->cavg = (stats->data_size * stats->cavg + current) /
-				      (double)(stats->data_size + 1);
-		}
-		stats->data_size += 1;
+		rail_stats_update(&core->stats[i], voltage, current, power,
+				  core->range_level[i], setting->use_rms);
 		core->pavg_server_data_size[i] += 1;
 	}
 
