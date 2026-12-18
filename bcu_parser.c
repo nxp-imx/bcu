@@ -1082,7 +1082,7 @@ void __str_replace(char* cp, int n, char* str)
 			}
 		}
 	}
-	strncpy(cp, str, lenofstr);
+	memcpy(cp, str, lenofstr);
 }
 
 int str_replace(char *str, char *source, char *dest)
