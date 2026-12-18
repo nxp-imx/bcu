@@ -1611,6 +1611,7 @@ static int eeprom(struct options_setting* setting)
 	void* head = NULL;
 	void* end_point;
 	int j = 0;
+	int status;
 	setting->no_release_pins = 1;
 
 	struct board_info* board=get_board(setting->board);
@@ -1630,6 +1631,7 @@ static int eeprom(struct options_setting* setting)
 			}
 
 			struct eeprom_device* eeprom = end_point;
+			status = 0;
 			switch (setting->eeprom_function)
 			{
 			case PARSER_EEPROM_READ_AND_PRINT:
@@ -1640,16 +1642,17 @@ static int eeprom(struct options_setting* setting)
 			case PARSER_EEPROM_WRITE_DEFAULT:
 				if (!bcu_ftdi_eeprom_write_default(eeprom, board->eeprom_data))
 					printf("Write %s default values to FTDI EEPROM successfully\n", setting->board);
-				if (setting->eeprom_usr_sn)
-					if (bcu_ftdi_eeprom_update_usr_sn(eeprom, setting->eeprom_usr_sn))
-						return -1;
-				if (setting->eeprom_board_rev[0] != 0)
-					if (bcu_ftdi_eeprom_update_board_rev(eeprom, setting->eeprom_board_rev))
-						return -1;
-				if (setting->eeprom_soc_rev[0] != 0)
-					if (bcu_ftdi_eeprom_update_soc_rev(eeprom, setting->eeprom_soc_rev))
-						return -1;
-				bcu_ftdi_eeprom_print(eeprom);
+				if (setting->eeprom_usr_sn &&
+				    bcu_ftdi_eeprom_update_usr_sn(eeprom, setting->eeprom_usr_sn))
+					status = -1;
+				if (!status && setting->eeprom_board_rev[0] != 0 &&
+				    bcu_ftdi_eeprom_update_board_rev(eeprom, setting->eeprom_board_rev))
+					status = -1;
+				if (!status && setting->eeprom_soc_rev[0] != 0 &&
+				    bcu_ftdi_eeprom_update_soc_rev(eeprom, setting->eeprom_soc_rev))
+					status = -1;
+				if (!status)
+					bcu_ftdi_eeprom_print(eeprom);
 				break;
 			case PARSER_EEPROM_WRITE_FROM_FILE:
 				break;
@@ -1667,6 +1670,10 @@ static int eeprom(struct options_setting* setting)
 			default:
 				break;
 			}
+			free_device_linkedlist_backward(end_point);
+			head = NULL;
+			if (status)
+				return status;
 		}
 		j++;
 	}
