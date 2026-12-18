@@ -1600,6 +1600,29 @@ static void output_buffer_free(struct output_buffer *buf)
 	buf->cap = 0;
 }
 
+#define MAX_SHOW_ID	(UCHAR_MAX + 1)
+
+static void build_power_index_table(struct board_info *board, int *table)
+{
+	int i;
+
+	for (i = 0; i < MAX_SHOW_ID; i++)
+		table[i] = -1;
+	for (i = 0; i < MAX_NUMBER_OF_MAPPING && board->mappings[i].name != NULL; i++) {
+		unsigned int showid = board->mappings[i].initinfo;
+
+		if (board->mappings[i].type == power && table[showid] == -1)
+			table[showid] = i;
+	}
+}
+
+static int lookup_power_index(const int *table, int showid)
+{
+	if (showid < 0 || showid >= MAX_SHOW_ID)
+		return -1;
+	return table[showid];
+}
+
 static void handle_sigint(int sig)
 {
 	(void)sig;
@@ -1806,6 +1829,9 @@ static void monitor(struct options_setting* setting)
 	unsigned long times = 1;
 	FILE* fptr = NULL;
 	int reset_flag = 0;
+	int showid_index[MAX_SHOW_ID];
+
+	build_power_index_table(board, showid_index);
 
 	if (setting->dump == 1)
 	{
@@ -1819,7 +1845,7 @@ static void monitor(struct options_setting* setting)
 		/*print first row*/
 		int i = 1, index_n;
 		fprintf(fptr, "time(ms)");
-		index_n = get_power_index_by_showid(i, board);
+		index_n = lookup_power_index(showid_index, i);
 		while (index_n != -1)
 		{
 			if (board->mappings[index_n].type == power && board->mappings[index_n].initinfo != 0)
@@ -1830,7 +1856,7 @@ static void monitor(struct options_setting* setting)
 					fprintf(fptr, ",%s voltage(V),%s current(mA),%s power(mW)", board->mappings[index_n].name, board->mappings[index_n].name, board->mappings[index_n].name);
 			}
 			i++;
-			index_n = get_power_index_by_showid(i, board);
+			index_n = lookup_power_index(showid_index, i);
 		}
 	}
 
@@ -2324,7 +2350,7 @@ GET_PATH2:
 			fprintf(fptr, "%ld", (long)now - start);//add time before the first element
 			for (int m = 0; m < n + 1; m++)
 			{
-				int k = get_power_index_by_showid(m, board);
+				int k = lookup_power_index(showid_index, m);
 				if (k < 0)
 					continue;
 				if (board->mappings[k].initinfo != 0)
@@ -2515,7 +2541,7 @@ GET_PATH2:
 
 			for (int m = 1; m < n + 1; m++)
 			{
-				int k = get_power_index_by_showid(m, board);
+				int k = lookup_power_index(showid_index, m);
 				if (k < 0)
 					continue;
 				if (pavg[k] == 0 && times > 5)
@@ -2965,10 +2991,10 @@ GET_PATH4:
 			// ch = toupper(ch);
 			ch = (int)ch - 64;
 			if (ch < 27)
-				sr_index = get_power_index_by_showid((int)ch, board);//is the ascii code for letter A
+				sr_index = lookup_power_index(showid_index, (int)ch);//is the ascii code for letter A
 			else
 			{
-				sr_index = get_power_index_by_showid((int)ch - 32 + 26, board);//is the ascii code for letter a
+				sr_index = lookup_power_index(showid_index, (int)ch - 32 + 26);//is the ascii code for letter a
 			}
 			if (sr_index < MAX_NUMBER_OF_MAPPING && sr_index >= 0)
 			{
@@ -3022,7 +3048,7 @@ GET_PATH3:
 			fprintf(fptr, "AVG%s", setting->use_rms ? "(RMS for current)" : "");
 			for (int m = 0; m < n + 1; m++)
 			{
-				int k = get_power_index_by_showid(m, board);
+				int k = lookup_power_index(showid_index, m);
 				if (k < 0)
 					continue;
 				if (board->mappings[k].initinfo != 0)
@@ -3042,7 +3068,7 @@ GET_PATH3:
 			fprintf(fptr, "MAX");
 			for (int m = 0; m < n + 1; m++)
 			{
-				int k = get_power_index_by_showid(m, board);
+				int k = lookup_power_index(showid_index, m);
 				if (k < 0)
 					continue;
 				if (board->mappings[k].initinfo != 0)
@@ -3062,7 +3088,7 @@ GET_PATH3:
 			fprintf(fptr, "MIN");
 			for (int m = 0; m < n + 1; m++)
 			{
-				int k = get_power_index_by_showid(m, board);
+				int k = lookup_power_index(showid_index, m);
 				if (k < 0)
 					continue;
 				if (board->mappings[k].initinfo != 0)
@@ -3164,6 +3190,9 @@ static int server_monitor(struct options_setting* setting)
 	int iDataNum;
 	char logtime[32] = { 0 };
 	int accepted;
+	int showid_index[MAX_SHOW_ID];
+
+	build_power_index_table(board, showid_index);
 
 #ifdef _WIN32
 	WSADATA wsaData;
@@ -3297,7 +3326,7 @@ retry:
 		/*print first row*/
 		int i = 1, index_n;
 		fprintf(fptr, "time(ms)");
-		index_n = get_power_index_by_showid(i, board);
+		index_n = lookup_power_index(showid_index, i);
 		while (index_n != -1)
 		{
 			if (board->mappings[index_n].type == power && board->mappings[index_n].initinfo != 0)
@@ -3308,7 +3337,7 @@ retry:
 					fprintf(fptr, ",%s voltage(V),%s current(mA),%s power(mW)", board->mappings[index_n].name, board->mappings[index_n].name, board->mappings[index_n].name);
 			}
 			i++;
-			index_n = get_power_index_by_showid(i, board);
+			index_n = lookup_power_index(showid_index, i);
 		}
 	}
 
@@ -3725,7 +3754,7 @@ retry:
 			fprintf(fptr, "%ld", (long)now - start);//add time before the first element
 			for (int m = 0; m < n + 1; m++)
 			{
-				int k = get_power_index_by_showid(m, board);
+				int k = lookup_power_index(showid_index, m);
 				if (k < 0)
 					continue;
 				if (board->mappings[k].initinfo != 0)
@@ -3770,7 +3799,7 @@ retry:
 
 				for (int m = 0; m < n + 1; m++)
 				{
-					int k = get_power_index_by_showid(m, board);
+					int k = lookup_power_index(showid_index, m);
 					char temp[32];
 					int length;
 
@@ -3835,7 +3864,7 @@ retry:
 			fprintf(fptr, "AVG%s", setting->use_rms ? "(RMS for current)" : "");
 			for (int m = 0; m < n + 1; m++)
 			{
-				int k = get_power_index_by_showid(m, board);
+				int k = lookup_power_index(showid_index, m);
 				if (k < 0)
 					continue;
 				if (board->mappings[k].initinfo != 0)
@@ -3855,7 +3884,7 @@ retry:
 			fprintf(fptr, "MAX");
 			for (int m = 0; m < n + 1; m++)
 			{
-				int k = get_power_index_by_showid(m, board);
+				int k = lookup_power_index(showid_index, m);
 				if (k < 0)
 					continue;
 				if (board->mappings[k].initinfo != 0)
@@ -3875,7 +3904,7 @@ retry:
 			fprintf(fptr, "MIN");
 			for (int m = 0; m < n + 1; m++)
 			{
-				int k = get_power_index_by_showid(m, board);
+				int k = lookup_power_index(showid_index, m);
 				if (k < 0)
 					continue;
 				if (board->mappings[k].initinfo != 0)
