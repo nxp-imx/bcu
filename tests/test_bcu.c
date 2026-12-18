@@ -125,11 +125,52 @@ static void test_optional_board_eeprom(void)
 	mock_build_fails = 0;
 }
 
+static void test_parameter_strings(void)
+{
+	const char *invalid[] = {
+		"x{addr}", "x{addr;foo=7}", "x{addr=7", "x{addr=;}",
+		"x{other_addr=7;}", "x{addr2=7;}", "", NULL,
+	};
+	char result[8];
+	char path[80] = "/pac1934{group2=5;group=1;rsense1=10;rsense2=20;}";
+	char original[sizeof(path)];
+	char large[sizeof(path)];
+
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+	{
+		strcpy(result, "stale");
+		assert(extract_parameter_string(invalid[i], "addr", result,
+						sizeof(result)) == -1);
+		assert(result[0] == '\0');
+	}
+	assert(extract_parameter_value(path, "group") == 1);
+	assert(extract_parameter_value(path, "group2") == 5);
+	assert(extract_parameter_value("x{addr=0x20;}", "addr") == 32);
+	assert(extract_parameter_string("x{addr=12345678;}", "addr", result,
+					sizeof(result)) == -1);
+	assert(extract_parameter_string("x{addr=7;}", "addr", result, 0) == -1);
+	assert(update_parameter_string(path, sizeof(path), "group", "100") == 0);
+	assert(strstr(path, "group2=5;group=100;") != NULL);
+	assert(update_parameter_string(path, sizeof(path), "group", "2") == 0);
+	assert(strstr(path, "group2=5;group=2;") != NULL);
+	strcpy(original, path);
+	memset(large, '1', sizeof(large) - 1);
+	large[sizeof(large) - 1] = '\0';
+	assert(update_parameter_string(path, sizeof(path), "group", large) == -1);
+	assert(strcmp(path, original) == 0);
+	assert(update_parameter_string(path, sizeof(path), "absent", "2") == -1);
+	strcpy(path, "x{addr}");
+	assert(update_parameter_string(path, sizeof(path), "addr", "2") == -1);
+	strcpy(path, "x{addr=7");
+	assert(update_parameter_string(path, sizeof(path), "addr", "2") == -1);
+}
+
 int main(void)
 {
 	test_board_lookup();
 	test_option_string_bounds();
 	test_optional_board_eeprom();
+	test_parameter_strings();
 	puts("All regression tests passed.");
 	return 0;
 }

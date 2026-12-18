@@ -31,6 +31,7 @@
 #ifndef PARSER_H
 #define PARSER_H
 
+#include <stddef.h>
 #include "chip.h"
 #include "board.h"
 
@@ -105,8 +106,10 @@ struct group {
 	int num_of_members;
 };
 
-int update_parameter_string(char* path, char* parameter_name, char* str);
-int extract_parameter_string(char* chip_specification, char* parameter_name, char* result);
+int update_parameter_string(char *path, size_t size, const char *parameter_name,
+			    const char *str);
+int extract_parameter_string(const char *chip_specification,
+			     const char *parameter_name, char *result, size_t size);
 int extract_parameter_value(char* chip_specification, char* parameter_name);
 int get_chip_specification_by_chipname(char* path, char* chip_specification, char* chipname);
 void get_chip_name(char* chip_specification, char* chip_name);

@@ -201,8 +201,11 @@ int updateRsense(struct board_info* board, char* rail_name, char* rs1, char* rs2
 		return -1;
 	}
 
-	update_parameter_string(path, "rsense1", rs1);
-	update_parameter_string(path, "rsense2", rs2);
+	if (update_parameter_string(path, sizeof(path), "rsense1", rs1) < 0 ||
+	    update_parameter_string(path, sizeof(path), "rsense2", rs2) < 0)
+	{
+		return -1;
+	}
 
 	if (set_path(path, rail_name, board) < 0)
 	{

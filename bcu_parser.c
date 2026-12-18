@@ -50,57 +50,87 @@ extern struct board_info board_list[];
 extern int num_of_boards;
 
 
-int update_parameter_string(char* path, char* parameter_name, char* str)
+static const char *find_parameter(const char *specification, const char *name,
+				 const char **end)
 {
-	char tpath[MAX_PATH_LENGTH];
-	char* ptr = strstr(path, parameter_name);
-	if (ptr == NULL)
-	{
-		printf("could not locate parameter %s\n", parameter_name);
-		return -1;
-	}
-	char* equal_sign = strchr(ptr, '=');
-	char* brk = strpbrk(equal_sign, ";}");
-	if (equal_sign == NULL)
-	{
-		printf("can not understand the specification \n");
-		return -1;
-	}
-	strcpy(tpath, brk);
-	equal_sign[1] = '\0';
-	strcat(equal_sign, str);
-	strcat(equal_sign, tpath);
-	//int length = (int)(brk - equal_sign - 1);
-	//strncpy(result, equal_sign + 1, length);
-	//*(result + length) = '\0';
-	return 0;
+	const char *ptr = specification;
+	size_t length;
 
+	if (specification == NULL || name == NULL || name[0] == '\0')
+	{
+		return NULL;
+	}
+	length = strlen(name);
+	while ((ptr = strstr(ptr, name)) != NULL)
+	{
+		if ((ptr == specification || ptr[-1] == '{' || ptr[-1] == ';') &&
+		    ptr[length] == '=')
+		{
+			ptr += length + 1;
+			*end = strpbrk(ptr, ";}");
+			return *end != NULL && *end > ptr ? ptr : NULL;
+		}
+		ptr += length;
+	}
+	return NULL;
 }
 
-int extract_parameter_string(char* chip_specification, char* parameter_name, char* result)
+int update_parameter_string(char *path, size_t size, const char *parameter_name,
+			    const char *str)
 {
-	char* ptr = strstr(chip_specification, parameter_name);
-	if (ptr == NULL)
-		return -1;
+	const char *end;
+	const char *value = find_parameter(path, parameter_name, &end);
+	size_t length, path_length, old_length;
 
-	char* equal_sign = strchr(ptr, '=');
-	char* brk = strpbrk(equal_sign, ";}");
-	if (equal_sign == NULL)
+	if (value == NULL || str == NULL)
 	{
-		printf("can not understand the specification \n");
 		return -1;
 	}
-	int length = (int)(brk - equal_sign - 1);
-	strncpy(result, equal_sign + 1, length);
-	*(result + length) = '\0';
+	length = strlen(str);
+	path_length = strlen(path);
+	old_length = end - value;
+	if (path_length >= size || length >= size ||
+	    path_length - old_length >= size - length)
+	{
+		return -1;
+	}
+	memmove((char *)value + length, end, strlen(end) + 1);
+	memcpy((char *)value, str, length);
 	return 0;
+}
 
+int extract_parameter_string(const char *chip_specification,
+			     const char *parameter_name, char *result, size_t size)
+{
+	const char *end;
+	const char *value;
+	size_t length;
+
+	if (result == NULL || size == 0)
+	{
+		return -1;
+	}
+	result[0] = '\0';
+	value = find_parameter(chip_specification, parameter_name, &end);
+	if (value == NULL)
+	{
+		return -1;
+	}
+	length = end - value;
+	if (length >= size)
+	{
+		return -1;
+	}
+	memcpy(result, value, length);
+	result[length] = '\0';
+	return 0;
 }
 
 int extract_parameter_value(char* chip_specification, char* parameter_name)
 {
 	char str[MAX_CHIP_SPEC_LENGTH];
-	int status = extract_parameter_string(chip_specification, parameter_name, str);
+	int status = extract_parameter_string(chip_specification, parameter_name,
+					      str, sizeof(str));
 	if (status == -1)
 	{
 		return -1;
