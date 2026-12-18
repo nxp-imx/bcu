@@ -236,6 +236,32 @@ static void test_group_member_mapping_index(void)
 	assert(groups[0].member_index[0] == 2);
 }
 
+static void test_version_compare(void)
+{
+	char long_version[64];
+	const char *versions[][3] = {
+		{"1.1.132", "1.1.134", "-1"},
+		{"1.1.132-2-g9c58a7b", "1.1.132", "0"},
+		{"1.2.0", "1.2", "0"},
+		{"1.2", "1.10", "-1"},
+		{"1.02", "1.2", "0"},
+		{"1.1.132-2-g9c58a7b", "1.1.133", "-1"},
+		{"", "", "0"},
+	};
+
+	for (size_t i = 0; i < sizeof(versions) / sizeof(versions[0]); i++)
+	{
+		int expected = atoi(versions[i][2]);
+
+		assert(compare_version(versions[i][0], versions[i][1]) == expected);
+	}
+	strcpy(long_version, "1.");
+	memset(long_version + 2, '9', 50);
+	long_version[52] = '\0';
+	assert(compare_version(long_version, "1.2") > 0);
+	assert(compare_version("1.2", long_version) < 0);
+}
+
 int main(void)
 {
 	test_board_lookup();
@@ -245,6 +271,7 @@ int main(void)
 	test_chip_specification_lookup();
 	test_custom_boot_config();
 	test_group_member_mapping_index();
+	test_version_compare();
 	puts("All regression tests passed.");
 	return 0;
 }
