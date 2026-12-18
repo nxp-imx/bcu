@@ -111,8 +111,9 @@ int update_parameter_string(char *path, size_t size, const char *parameter_name,
 int extract_parameter_string(const char *chip_specification,
 			     const char *parameter_name, char *result, size_t size);
 int extract_parameter_value(char* chip_specification, char* parameter_name);
-int get_chip_specification_by_chipname(char* path, char* chip_specification, char* chipname);
-void get_chip_name(char* chip_specification, char* chip_name);
+int get_chip_specification_by_chipname(char *path, char *chip_specification,
+				       size_t size, char *chipname);
+void get_chip_name(const char *chip_specification, char *chip_name, size_t size);
 void free_device_linkedlist_backward(struct device* ptr);
 void free_device_linkedlist_forward(struct device* ptr);
 void* build_device_linkedlist_forward(void** head, char* path);

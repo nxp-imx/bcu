@@ -141,17 +141,18 @@ int extract_parameter_value(char* chip_specification, char* parameter_name)
 		return strtol(str, NULL, 10);
 }
 
-void get_chip_name(char* chip_specification, char* chip_name)
+void get_chip_name(const char* chip_specification, char* chip_name, size_t size)
 {
-	char* ptr = strchr(chip_specification, '{');
-	if (ptr == NULL)
-		strcpy(chip_name, chip_specification);
-	else
-	{
-		int length = (int)(ptr - chip_specification);
-		strncpy(chip_name, chip_specification, length);
-		*(chip_name + length) = '\0';
-	}
+	const char* ptr = strchr(chip_specification, '{');
+	size_t length;
+
+	if (size == 0)
+		return;
+	length = ptr ? (size_t)(ptr - chip_specification) : strlen(chip_specification);
+	if (length >= size)
+		length = size - 1;
+	memcpy(chip_name, chip_specification, length);
+	chip_name[length] = '\0';
 }
 
 void free_device_linkedlist_backward(struct device* ptr)
@@ -198,27 +199,44 @@ void free_device_linkedlist_forward(struct device* ptr)
 	return;
 }
 
-int get_chip_specification_by_chipname(char* path, char* chip_specification, char* chipname)
+int get_chip_specification_by_chipname(char* path, char* chip_specification,
+				       size_t size, char* chipname)
 {
 	char now_chip_name[MAX_CHIP_SPEC_LENGTH];
 	char remaining_path[MAX_PATH_LENGTH];
+	char* token;
 
+	if (size == 0)
+		return -1;
+	chip_specification[0] = '\0';
 	if (path[0] == '/')
 		path++; //ignore the first '/'
-	if (strlen(path) < MAX_PATH_LENGTH)
-		strcpy(remaining_path, path);
-
-	strcpy(chip_specification, strtok(remaining_path, "/"));
-
-	while (chip_specification != NULL)
+	if (strlen(path) >= sizeof(remaining_path))
 	{
-		get_chip_name(chip_specification, now_chip_name);
+		printf("entered path exceeded maximum length of the buffer\n");
+		return -1;
+	}
+	strcpy(remaining_path, path);
+
+	token = strtok(remaining_path, "/");
+	while (token != NULL)
+	{
+		size_t length = strlen(token);
+
+		if (length >= size)
+		{
+			chip_specification[0] = '\0';
+			return -1;
+		}
+		memcpy(chip_specification, token, length + 1);
+		get_chip_name(chip_specification, now_chip_name, sizeof(now_chip_name));
 		if (strcmp(chipname, now_chip_name) == 0) {
 			return 0;
 		}
 
-		strcpy(chip_specification, strtok(NULL, "/"));
+		token = strtok(NULL, "/");
 	}
+	chip_specification[0] = '\0';
 	return -1;
 }
 
@@ -245,7 +263,7 @@ void* build_device_linkedlist_forward(void** head, char* path)
 	int is_head = 1;
 	while (chip_specification != NULL)
 	{
-		get_chip_name(chip_specification, chip_name);
+		get_chip_name(chip_specification, chip_name, sizeof(chip_name));
 		found = 0;
 		for (int i = 0; i < num_of_chips; i++)
 		{
@@ -914,7 +932,7 @@ void* build_device_linkedlist_smart(void** new_head, char* new_path, void* old_h
 	//reallocation
 	while (new_chip_specifications[index] != NULL)
 	{
-		get_chip_name(new_chip_specifications[index], chip_name);
+		get_chip_name(new_chip_specifications[index], chip_name, sizeof(chip_name));
 		int found = 0;
 		for (int i = 0; i < num_of_chips; i++)
 		{

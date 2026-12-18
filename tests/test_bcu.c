@@ -165,12 +165,42 @@ static void test_parameter_strings(void)
 	assert(update_parameter_string(path, sizeof(path), "addr", "2") == -1);
 }
 
+static void test_chip_specification_lookup(void)
+{
+	char spec[MAX_PATH_LENGTH];
+	char small[16];
+	char long_path[MAX_PATH_LENGTH + 8];
+	const char *path =
+		"/ft4232h_i2c{channel=1}/pca9548{channel=0;addr=0x70}"
+		"/pac1934{group=1;sensor=1;addr=0x10;rsense1=10;rsense2=20;}";
+
+	assert(get_chip_specification_by_chipname(path, spec, sizeof(spec),
+						  "pac1934") == 0);
+	assert(strncmp(spec, "pac1934{", 8) == 0);
+	assert(get_chip_specification_by_chipname(
+		       "/ft4232h_i2c{channel=1}/pca9548{channel=0;addr=0x70}",
+		       spec, sizeof(spec), "pac1934") == -1);
+	assert(spec[0] == '\0');
+	assert(get_chip_specification_by_chipname("", spec, sizeof(spec),
+						  "pac1934") == -1);
+	assert(get_chip_specification_by_chipname("/", spec, sizeof(spec),
+						  "pac1934") == -1);
+	assert(get_chip_specification_by_chipname(
+		       "/ft4232h_i2c{channel=1}", small, sizeof(small),
+		       "ft4232h_i2c") == -1);
+	memset(long_path, '/', sizeof(long_path) - 1);
+	long_path[sizeof(long_path) - 1] = '\0';
+	assert(get_chip_specification_by_chipname(long_path, spec, sizeof(spec),
+						  "pac1934") == -1);
+}
+
 int main(void)
 {
 	test_board_lookup();
 	test_option_string_bounds();
 	test_optional_board_eeprom();
 	test_parameter_strings();
+	test_chip_specification_lookup();
 	puts("All regression tests passed.");
 	return 0;
 }

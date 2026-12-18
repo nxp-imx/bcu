@@ -137,7 +137,10 @@ void writeConf(void)
 				int rs1, rs2;
 				char sr_name[100], sr_path[MAX_PATH_LENGTH];
 
-				get_chip_specification_by_chipname(board->mappings[i].path, chip_specification, "pac1934");
+				get_chip_specification_by_chipname(board->mappings[i].path,
+								   chip_specification,
+								   sizeof(chip_specification),
+								   "pac1934");
 				rs1 = extract_parameter_value(chip_specification, "rsense1");
 				rs2 = extract_parameter_value(chip_specification, "rsense2");
 
