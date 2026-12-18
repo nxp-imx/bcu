@@ -453,8 +453,8 @@ int at24cxx_check_board(void* at24cxx)
 void* at24c01_s32n79_rcon_create(char* chip_specification, void* parent)
 {
 	// get access to the EEPROM via the level translator. Disable EN_CNTL_I2C
-	struct pcal9555a* pcal = pcal9555a_create("pcal9555a{addr=0x25;port=0;pin_bitmask=0x0C;opendrain=0}", parent);
-	pcal->gpio_device.gpio_write(pcal, 0x08);
+	struct gpio_expander* pcal = pcal9555a_create("pcal9555a{addr=0x25;port=0;pin_bitmask=0x0C;opendrain=0}", parent);
+	pcal->gpio_device.gpio_write(&pcal->gpio_device, 0x08);
 	msleep(100); // stabilize the line.
 
 	struct at24cxx* at24 = at24cxx_create(chip_specification, parent);
@@ -638,8 +638,8 @@ int pca9847_set_channel(struct pca9847* pca9847)
 void* pca9847_s32n79_i2cmux_create(char* chip_specification, void* parent)
 {
 	// get access to the i2c mux via the level translator. Disable EN_RCON_I2C
-	struct pcal9555a* pcal = pcal9555a_create("pcal9555a{addr=0x25;port=0;pin_bitmask=0x0C;opendrain=0}", parent);
-	pcal->gpio_device.gpio_write(pcal, 0x04);
+	struct gpio_expander* pcal = pcal9555a_create("pcal9555a{addr=0x25;port=0;pin_bitmask=0x0C;opendrain=0}", parent);
+	pcal->gpio_device.gpio_write(&pcal->gpio_device, 0x04);
 	msleep(100); // stabilize the line
 
 	struct pca9847* pca = pca9847_create(chip_specification, parent);
@@ -1483,1273 +1483,381 @@ int pac1934_get_data(void* pac1934, struct pac193x_reg_data* pac_reg)
 
 ////////////////////////PCA6408A//////////////////////////////////
 
-void* pca6408a_create(char* chip_specification, void* parent)
+struct gpio_expander_chip {
+	unsigned char input_reg;
+	unsigned char output_reg;
+	unsigned char config_reg;
+	unsigned int flags;
+};
+
+enum gpio_expander_flags {
+	GPIO_EXP_PORT_OFFSET		= 1 << 0,
+	GPIO_EXP_NO_CONFIG		= 1 << 1,
+	GPIO_EXP_OD_READS_DIR		= 1 << 2,
+	GPIO_EXP_OD_OUTPUT_CFG		= 1 << 3,
+	GPIO_EXP_DIR_INVERT		= 1 << 4,
+	GPIO_EXP_WRITE_9555		= 1 << 5,
+	GPIO_EXP_WRITE_ADP		= 1 << 6,
+	GPIO_EXP_DIR_9555		= 1 << 7,
+	GPIO_EXP_OUTPUT_UNMASKED	= 1 << 8,
+	GPIO_EXP_INIT_DIRECTION		= 1 << 9,
+};
+
+static const struct gpio_expander_chip pca6408a_chip = {
+	0x00, 0x01, 0x03,
+	GPIO_EXP_OD_READS_DIR | GPIO_EXP_OD_OUTPUT_CFG | GPIO_EXP_DIR_INVERT,
+};
+
+static const struct gpio_expander_chip pca6416a_chip = {
+	0x00, 0x02, 0x06,
+	GPIO_EXP_PORT_OFFSET | GPIO_EXP_OD_READS_DIR |
+	GPIO_EXP_OD_OUTPUT_CFG | GPIO_EXP_DIR_INVERT,
+};
+
+static const struct gpio_expander_chip pcal9555a_chip = {
+	0x00, 0x02, 0x06,
+	GPIO_EXP_PORT_OFFSET | GPIO_EXP_WRITE_9555 |
+	GPIO_EXP_DIR_9555 | GPIO_EXP_OUTPUT_UNMASKED,
+};
+
+static const struct gpio_expander_chip pcal6524h_chip = {
+	0x00, 0x04, 0x0c,
+	GPIO_EXP_PORT_OFFSET | GPIO_EXP_OD_READS_DIR |
+	GPIO_EXP_OD_OUTPUT_CFG | GPIO_EXP_DIR_INVERT,
+};
+
+static const struct gpio_expander_chip adp5585_chip = {
+	0x23, 0x23, 0x27,
+	GPIO_EXP_PORT_OFFSET | GPIO_EXP_WRITE_ADP |
+	GPIO_EXP_OD_OUTPUT_CFG | GPIO_EXP_INIT_DIRECTION,
+};
+
+static const struct gpio_expander_chip pca9670_chip = {
+	0x00, 0x00, 0x00, GPIO_EXP_NO_CONFIG,
+};
+
+static unsigned char gpio_expander_reg(const struct gpio_expander *exp,
+				       unsigned char base)
 {
-	struct pca6408a* pca = (struct pca6408a*)malloc(sizeof(struct pca6408a));
-	if (pca == NULL)
-	{
+	if (exp->chip->flags & GPIO_EXP_PORT_OFFSET)
+		return (unsigned char)(base + exp->port);
+	return base;
+}
+
+static int gpio_expander_read_reg(struct i2c_device *parent, int addr,
+				  unsigned char reg, unsigned char *value)
+{
+	int status;
+
+	status = parent->i2c_start(parent);
+	if (status)
+		return status;
+	status = parent->i2c_write(parent, (unsigned char)(addr << 1), I2C_TYPE_GPIO);
+	if (status)
+		return status;
+	status = parent->i2c_write(parent, reg, I2C_TYPE_GPIO);
+	if (status)
+		return status;
+	status = parent->i2c_start(parent);
+	if (status)
+		return status;
+	status = parent->i2c_write(parent, (unsigned char)((addr << 1) | 1), I2C_TYPE_GPIO);
+	if (status)
+		return status;
+	status = parent->i2c_read(parent, value, 1, I2C_TYPE_GPIO);
+	if (status)
+		return status;
+	return parent->i2c_stop(parent);
+}
+
+static int gpio_expander_write_reg(struct i2c_device *parent, int addr,
+				   unsigned char reg, unsigned char value)
+{
+	int status;
+
+	status = parent->i2c_start(parent);
+	if (status)
+		return status;
+	status = parent->i2c_write(parent, (unsigned char)(addr << 1), I2C_TYPE_GPIO);
+	if (status)
+		return status;
+	status = parent->i2c_write(parent, reg, I2C_TYPE_GPIO);
+	if (status)
+		return status;
+	status = parent->i2c_write(parent, value, I2C_TYPE_GPIO);
+	if (status)
+		return status;
+	return parent->i2c_stop(parent);
+}
+
+static int gpio_expander_read_direct(struct i2c_device *parent, int addr,
+				     unsigned char *value)
+{
+	int status;
+
+	status = parent->i2c_start(parent);
+	if (status)
+		return status;
+	status = parent->i2c_write(parent, (unsigned char)((addr << 1) | 1), I2C_TYPE_GPIO);
+	if (status)
+		return status;
+	status = parent->i2c_read(parent, value, 1, I2C_TYPE_GPIO);
+	if (status)
+		return status;
+	return parent->i2c_stop(parent);
+}
+
+static int gpio_expander_write_direct(struct i2c_device *parent, int addr,
+				      unsigned char value)
+{
+	int status;
+
+	status = parent->i2c_start(parent);
+	if (status)
+		return status;
+	status = parent->i2c_write(parent, (unsigned char)(addr << 1), I2C_TYPE_GPIO);
+	if (status)
+		return status;
+	status = parent->i2c_write(parent, value, I2C_TYPE_GPIO);
+	if (status)
+		return status;
+	return parent->i2c_stop(parent);
+}
+
+static int gpio_expander_get_direction(struct gpio_expander *exp,
+				       unsigned char *value)
+{
+	struct i2c_device *parent = (void*)exp->gpio_device.device.parent;
+	int status;
+
+	status = gpio_expander_read_reg(parent, exp->addr,
+					gpio_expander_reg(exp, exp->chip->config_reg),
+					value);
+	if (status)
+		return status;
+	if ((exp->chip->flags & GPIO_EXP_DIR_INVERT) &&
+	    exp->gpio_device.opendrain <= 0)
+		*value = ~(*value);
+	*value &= exp->gpio_device.pin_bitmask;
+	return 0;
+}
+
+static int gpio_expander_set_direction(struct gpio_expander *exp,
+				       unsigned char value)
+{
+	struct i2c_device *parent = (void*)exp->gpio_device.device.parent;
+	unsigned char current;
+	unsigned char mask = exp->gpio_device.pin_bitmask;
+	int status;
+
+	if (exp->chip->flags & GPIO_EXP_NO_CONFIG)
+		return 0;
+	status = gpio_expander_read_reg(parent, exp->addr,
+					gpio_expander_reg(exp, exp->chip->config_reg),
+					&current);
+	if (status)
+		return status;
+	if (exp->chip->flags & GPIO_EXP_DIR_9555) {
+		if (exp->gpio_device.opendrain <= 0)
+			current = ~value & current;
+		else
+			current = value | current;
+	} else {
+		current = (value | (~mask)) & (current | mask);
+	}
+	return gpio_expander_write_reg(parent, exp->addr,
+				       gpio_expander_reg(exp, exp->chip->config_reg),
+				       current);
+}
+
+static int gpio_expander_set_output(struct gpio_expander *exp,
+				    unsigned char value)
+{
+	struct i2c_device *parent = (void*)exp->gpio_device.device.parent;
+	unsigned char current;
+	unsigned char output;
+	unsigned char mask = exp->gpio_device.pin_bitmask;
+	int status;
+
+	if (exp->chip->flags & GPIO_EXP_NO_CONFIG) {
+		status = gpio_expander_read_direct(parent, exp->addr, &current);
+		if (status)
+			return status;
+		output = (current & ~mask) | (value & mask);
+		return gpio_expander_write_direct(parent, exp->addr, output);
+	}
+	status = gpio_expander_read_reg(parent, exp->addr,
+					gpio_expander_reg(exp, exp->chip->output_reg),
+					&current);
+	if (status)
+		return status;
+	output = (current & ~mask) | (value & mask);
+	return gpio_expander_write_reg(parent, exp->addr,
+				       gpio_expander_reg(exp, exp->chip->output_reg),
+				       output);
+}
+
+static int gpio_expander_get_output(void *gpio, unsigned char *current_output)
+{
+	struct gpio_expander *exp = gpio;
+	struct i2c_device *parent = (void*)exp->gpio_device.device.parent;
+	unsigned char reg;
+	int status;
+
+	if (exp->chip->flags & GPIO_EXP_NO_CONFIG) {
+		status = gpio_expander_read_direct(parent, exp->addr, current_output);
+	} else {
+		reg = exp->chip->output_reg;
+		if ((exp->chip->flags & GPIO_EXP_OD_OUTPUT_CFG) &&
+		    exp->gpio_device.opendrain > 0)
+			reg = exp->chip->config_reg;
+		status = gpio_expander_read_reg(parent, exp->addr,
+						gpio_expander_reg(exp, reg),
+						current_output);
+	}
+	if (status)
+		return status;
+	if (!(exp->chip->flags & GPIO_EXP_OUTPUT_UNMASKED))
+		*current_output &= exp->gpio_device.pin_bitmask;
+	return 0;
+}
+
+static int gpio_expander_read(void *gpio, unsigned char *bit_value_buffer)
+{
+	struct gpio_expander *exp = gpio;
+	struct i2c_device *parent = (void*)exp->gpio_device.device.parent;
+	int status;
+
+	if (exp->chip->flags & GPIO_EXP_NO_CONFIG) {
+		status = gpio_expander_read_direct(parent, exp->addr, bit_value_buffer);
+	} else if ((exp->chip->flags & GPIO_EXP_OD_READS_DIR) &&
+		   exp->gpio_device.opendrain > 0) {
+		return gpio_expander_get_direction(exp, bit_value_buffer);
+	} else {
+		status = gpio_expander_read_reg(parent, exp->addr,
+						gpio_expander_reg(exp, exp->chip->input_reg),
+						bit_value_buffer);
+	}
+	if (status)
+		return status;
+	*bit_value_buffer &= exp->gpio_device.pin_bitmask;
+	return 0;
+}
+
+static int gpio_expander_write(void *gpio, unsigned char bit_value)
+{
+	struct gpio_expander *exp = gpio;
+	unsigned char mask = exp->gpio_device.pin_bitmask;
+	int status;
+
+	if (exp->chip->flags & GPIO_EXP_NO_CONFIG)
+		return gpio_expander_set_output(exp, bit_value);
+	if (exp->chip->flags & GPIO_EXP_WRITE_9555) {
+		status = gpio_expander_set_direction(exp, mask);
+		if (status)
+			return status;
+		return gpio_expander_set_output(exp, bit_value);
+	}
+	if (exp->chip->flags & GPIO_EXP_WRITE_ADP) {
+		if (exp->gpio_device.opendrain > 0)
+			return gpio_expander_set_direction(exp, bit_value);
+		return gpio_expander_set_output(exp, bit_value);
+	}
+	if (exp->gpio_device.opendrain > 0) {
+		status = gpio_expander_set_output(exp, ~mask);
+		if (status)
+			return status;
+		return gpio_expander_set_direction(exp, bit_value);
+	}
+	status = gpio_expander_set_direction(exp, ~mask);
+	if (status)
+		return status;
+	return gpio_expander_set_output(exp, bit_value);
+}
+
+static int gpio_expander_toggle(void *gpio)
+{
+	struct gpio_expander *exp = gpio;
+	struct i2c_device *parent = (void*)exp->gpio_device.device.parent;
+	unsigned char current;
+	unsigned char output;
+	int status;
+
+	if (exp->chip->flags & GPIO_EXP_NO_CONFIG) {
+		status = gpio_expander_read_direct(parent, exp->addr, &current);
+		if (status)
+			return status;
+		output = current ^ exp->gpio_device.pin_bitmask;
+		return gpio_expander_write_direct(parent, exp->addr, output);
+	}
+	status = gpio_expander_read_reg(parent, exp->addr,
+					gpio_expander_reg(exp, exp->chip->output_reg),
+					&current);
+	if (status)
+		return status;
+	output = current ^ exp->gpio_device.pin_bitmask;
+	return gpio_expander_write_reg(parent, exp->addr,
+				       gpio_expander_reg(exp, exp->chip->output_reg),
+				       output);
+}
+
+static void *gpio_expander_create(char *chip_specification, void *parent,
+				  const struct gpio_expander_chip *chip)
+{
+	struct gpio_expander *exp = calloc(1, sizeof(*exp));
+
+	if (exp == NULL) {
 		printf("malloc failed\n");
 		return NULL;
 	}
-	pca->gpio_device.device.parent = parent;
-	pca->gpio_device.gpio_read = pca6408a_read;
-	pca->gpio_device.gpio_write = pca6408a_write;
-	pca->gpio_device.gpio_toggle = pca6408a_toggle;
-	pca->gpio_device.gpio_get_output = pca6408a_get_output;
-	pca->gpio_device.pin_bitmask = extract_parameter_value(chip_specification, "pin_bitmask");
-	pca->gpio_device.opendrain = extract_parameter_value(chip_specification, "opendrain");
-	pca->gpio_device.active_level = extract_parameter_value(chip_specification, "active_level");
+	exp->gpio_device.device.parent = parent;
+	exp->gpio_device.gpio_read = gpio_expander_read;
+	exp->gpio_device.gpio_write = gpio_expander_write;
+	exp->gpio_device.gpio_toggle = gpio_expander_toggle;
+	exp->gpio_device.gpio_get_output = gpio_expander_get_output;
+	exp->gpio_device.pin_bitmask = extract_parameter_value(chip_specification, "pin_bitmask");
+	exp->gpio_device.opendrain = extract_parameter_value(chip_specification, "opendrain");
+	exp->gpio_device.active_level = extract_parameter_value(chip_specification, "active_level");
+	exp->addr = extract_parameter_value(chip_specification, "addr");
+	if (chip->flags & GPIO_EXP_PORT_OFFSET)
+		exp->port = extract_parameter_value(chip_specification, "port");
+	exp->chip = chip;
 
-	pca->addr = extract_parameter_value(chip_specification, "addr");
-
-	return pca;
-}
-
-int pca6408a_write(void* pca6408a, unsigned char bit_value)
-{
-	struct pca6408a* pca = pca6408a;
-
-	if (pca->gpio_device.opendrain > 0) {
-		pca6408a_set_output(pca, ~pca->gpio_device.pin_bitmask);
-		return pca6408a_set_direction(pca, bit_value);
+	if (chip->flags & GPIO_EXP_INIT_DIRECTION) {
+		if (exp->gpio_device.opendrain <= 0)
+			gpio_expander_set_direction(exp, exp->gpio_device.pin_bitmask);
+		else
+			gpio_expander_set_output(exp, ~exp->gpio_device.pin_bitmask);
 	}
-
-	pca6408a_set_direction(pca, ~pca->gpio_device.pin_bitmask);
-	return pca6408a_set_output(pca, bit_value);
+	return exp;
 }
-int pca6408a_set_output(struct pca6408a* pca6408a, unsigned char bit_value)
+
+void* pca6408a_create(char* chip_specification, void* parent)
 {
-	struct pca6408a* pca = pca6408a;
-	struct i2c_device* parent = (void*)pca->gpio_device.device.parent;
-	unsigned char addr_plus_write = (pca->addr << 1) + 0;
-	unsigned char addr_plus_read = (pca->addr << 1) + 1;
-
-	unsigned char output_cmd = 0x01; //x01h is the output command for port 0
-	unsigned char current_output[1];
-	int bSucceed = 0;
-
-	//read current output register
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, current_output, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	unsigned char output_data = (current_output[0] & (~pca->gpio_device.pin_bitmask)) | (bit_value & pca->gpio_device.pin_bitmask);
-	//read current input register
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_data, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	return 0;
+	return gpio_expander_create(chip_specification, parent, &pca6408a_chip);
 }
-
-int pca6408a_get_direction(void* pca6408a, unsigned char* bit_value_buffer)
-{
-	struct pca6408a* pca = pca6408a;
-	struct i2c_device* parent = (void*)pca->gpio_device.device.parent;
-	unsigned char addr_plus_write = (pca->addr << 1) + 0;
-	unsigned char addr_plus_read = (pca->addr << 1) + 1;
-	unsigned char input_cmd = 0x03; //x03h is the io configuration command
-	int bSucceed = 0;
-
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, input_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, bit_value_buffer, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	if (pca->gpio_device.opendrain <= 0)
-		(*bit_value_buffer) = ~(*bit_value_buffer);
-
-	//mask away unwanted value;
-	*bit_value_buffer = (*bit_value_buffer) & (pca->gpio_device.pin_bitmask);
-	return 0;
-}
-
-int pca6408a_read(void* pca6408a, unsigned char* bit_value_buffer)
-{
-	struct pca6408a* pca = pca6408a;
-	if (pca->gpio_device.opendrain > 0)
-		return pca6408a_get_direction(pca, bit_value_buffer);
-	struct i2c_device* parent = (void*)pca->gpio_device.device.parent;
-	unsigned char addr_plus_write = (pca->addr << 1) + 0;
-	unsigned char addr_plus_read = (pca->addr << 1) + 1;
-	unsigned char input_cmd = 0x00; //x00h is the input command
-	int bSucceed = 0;
-
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, input_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, bit_value_buffer, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	//mask away unwanted value;
-	*bit_value_buffer = (*bit_value_buffer) & (pca->gpio_device.pin_bitmask);
-	return 0;
-}
-
-int pca6408a_set_direction(struct pca6408a* pca, unsigned char value)
-{
-	struct i2c_device* parent = (void*)pca->gpio_device.device.parent;
-	unsigned char addr_plus_write = (pca->addr << 1) + 0;
-	unsigned char addr_plus_read = (pca->addr << 1) + 1;
-
-	unsigned char configure_cmd = 0x03; //x03h is the io configuration command
-	unsigned char current_config[1];
-	int bSucceed = 0;
-
-	//read current configuration register
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, configure_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, current_config, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	unsigned char input_bitmask = (value | (~pca->gpio_device.pin_bitmask)) & (current_config[0] | pca->gpio_device.pin_bitmask);
-
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, configure_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, input_bitmask, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	return 0;
-}
-
-int pca6408a_toggle(void* pca6408a)
-{
-	struct pca6408a* pca = pca6408a;
-	struct i2c_device* parent = (void*)pca->gpio_device.device.parent;
-
-	//TODO: NEED SET DIRECTIONS FOR THE PINS FIRST HERE
-
-	unsigned char addr_plus_write = (pca->addr << 1) + 0;
-	unsigned char addr_plus_read = (pca->addr << 1) + 1;
-
-	unsigned char output_cmd = 0x01; //x01h is the output command for port 0
-	unsigned char current_output[1];
-	int bSucceed = 0;
-
-	//read current output register
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, current_output, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	unsigned char output_data = current_output[0] ^ pca->gpio_device.pin_bitmask;
-	//read current input register
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_data, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	return 0;
-}
-
-int pca6408a_get_output(void* pca6408a, unsigned char* current_output)
-{
-	struct pca6408a* pca = pca6408a;
-	struct i2c_device* parent = (void*)pca->gpio_device.device.parent;
-	unsigned char addr_plus_write = (pca->addr << 1) + 0;
-	unsigned char addr_plus_read = (pca->addr << 1) + 1;
-	unsigned char output_cmd = 0x01; //x01h is the output command for port 0
-	int bSucceed = 0;
-
-	if (pca->gpio_device.opendrain > 0)
-		output_cmd = 0x3;
-
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, current_output, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	*current_output = (*current_output) & pca->gpio_device.pin_bitmask;
-
-	return 0;
-}
-
-////////////////////////PCA6416A//////////////////////////////////
 
 void* pca6416a_create(char* chip_specification, void* parent)
 {
-	struct pca6416a* pca = (struct pca6416a*)malloc(sizeof(struct pca6416a));
-	if (pca == NULL)
-	{
-		printf("malloc failed\n");
-		return NULL;
-	}
-	pca->gpio_device.device.parent = parent;
-	pca->gpio_device.gpio_read = pca6416a_read;
-	pca->gpio_device.gpio_write = pca6416a_write;
-	pca->gpio_device.gpio_toggle = pca6416a_toggle;
-	pca->gpio_device.gpio_get_output = pca6416a_get_output;
-	pca->gpio_device.pin_bitmask = extract_parameter_value(chip_specification, "pin_bitmask");
-	pca->gpio_device.opendrain = extract_parameter_value(chip_specification, "opendrain");
-	pca->gpio_device.active_level = extract_parameter_value(chip_specification, "active_level");
-
-	pca->addr = extract_parameter_value(chip_specification, "addr");
-	pca->port = extract_parameter_value(chip_specification, "port");
-
-	return pca;
+	return gpio_expander_create(chip_specification, parent, &pca6416a_chip);
 }
-
-int pca6416a_write(void* pca6416a, unsigned char bit_value)
-{
-	struct pca6416a* pca = pca6416a;
-
-	if (pca->gpio_device.opendrain > 0) {
-		pca6416a_set_output(pca, ~pca->gpio_device.pin_bitmask);
-		return pca6416a_set_direction(pca, bit_value);
-	}
-
-	pca6416a_set_direction(pca, ~pca->gpio_device.pin_bitmask);
-	return pca6416a_set_output(pca, bit_value);
-}
-int pca6416a_set_output(struct pca6416a* pca6416a, unsigned char bit_value)
-{
-	struct pca6416a* pca = pca6416a;
-	struct i2c_device* parent = (void*)pca->gpio_device.device.parent;
-	unsigned char addr_plus_write = (pca->addr << 1) + 0;
-	unsigned char addr_plus_read = (pca->addr << 1) + 1;
-
-	unsigned char output_cmd = (pca->port) + 0x02; //x02h is the output command for port 0
-	unsigned char current_output[1];
-	int bSucceed = 0;
-
-	//read current output register
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, current_output, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	unsigned char output_data = (current_output[0] & (~pca->gpio_device.pin_bitmask)) | (bit_value & pca->gpio_device.pin_bitmask);
-	//read current input register
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_data, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	return 0;
-}
-
-int pca6416a_get_direction(void* pca6416a, unsigned char* bit_value_buffer)
-{
-	struct pca6416a* pca = pca6416a;
-	struct i2c_device* parent = (void*)pca->gpio_device.device.parent;
-	unsigned char addr_plus_write = (pca->addr << 1) + 0;
-	unsigned char addr_plus_read = (pca->addr << 1) + 1;
-	unsigned char input_cmd = (pca->port) + 0x06; //x06h is the io configuration command
-	int bSucceed = 0;
-
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, input_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, bit_value_buffer, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	if (pca->gpio_device.opendrain <= 0)
-		(*bit_value_buffer) = ~(*bit_value_buffer);
-
-	//mask away unwanted value;
-	*bit_value_buffer = (*bit_value_buffer) & (pca->gpio_device.pin_bitmask);
-	return 0;
-}
-
-int pca6416a_read(void* pca6416a, unsigned char* bit_value_buffer)
-{
-	struct pca6416a* pca = pca6416a;
-	if (pca->gpio_device.opendrain > 0)
-		return pca6416a_get_direction(pca, bit_value_buffer);
-	struct i2c_device* parent = (void*)pca->gpio_device.device.parent;
-	unsigned char addr_plus_write = (pca->addr << 1) + 0;
-	unsigned char addr_plus_read = (pca->addr << 1) + 1;
-	unsigned char input_cmd = (pca->port) + 0x00; //x00h is the input command
-	int bSucceed = 0;
-
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, input_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, bit_value_buffer, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	//mask away unwanted value;
-	*bit_value_buffer = (*bit_value_buffer) & (pca->gpio_device.pin_bitmask);
-	return 0;
-}
-
-int pca6416a_set_direction(struct pca6416a* pca, unsigned char value)
-{
-	struct i2c_device* parent = (void*)pca->gpio_device.device.parent;
-	unsigned char addr_plus_write = (pca->addr << 1) + 0;
-	unsigned char addr_plus_read = (pca->addr << 1) + 1;
-
-	unsigned char configure_cmd = (pca->port) + 0x06; //x06h is the io configuration command
-	unsigned char current_config[1];
-	int bSucceed = 0;
-
-	//read current configuration register
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, configure_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, current_config, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	unsigned char input_bitmask = (value | (~pca->gpio_device.pin_bitmask)) & (current_config[0] | pca->gpio_device.pin_bitmask);
-
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, configure_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, input_bitmask, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	return 0;
-}
-
-int pca6416a_toggle(void* pca6416a)
-{
-	struct pca6416a* pca = pca6416a;
-	struct i2c_device* parent = (void*)pca->gpio_device.device.parent;
-
-	//TODO: NEED SET DIRECTIONS FOR THE PINS FIRST HERE
-
-	unsigned char addr_plus_write = (pca->addr << 1) + 0;
-	unsigned char addr_plus_read = (pca->addr << 1) + 1;
-
-	unsigned char output_cmd = (pca->port) + 0x02; //x02h is the output command for port 0
-	unsigned char current_output[1];
-	int bSucceed = 0;
-
-	//read current output register
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, current_output, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	unsigned char output_data = current_output[0] ^ pca->gpio_device.pin_bitmask;
-	//read current input register
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_data, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	return 0;
-}
-
-int pca6416a_get_output(void* pca6416a, unsigned char* current_output)
-{
-	struct pca6416a* pca = pca6416a;
-	struct i2c_device* parent = (void*)pca->gpio_device.device.parent;
-	unsigned char addr_plus_write = (pca->addr << 1) + 0;
-	unsigned char addr_plus_read = (pca->addr << 1) + 1;
-	unsigned char output_cmd = (pca->port) + 0x02; //x02h is the output command for port 0
-	int bSucceed = 0;
-
-	if (pca->gpio_device.opendrain > 0)
-                output_cmd = (pca->port) + 0x6;
-
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, current_output, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	*current_output = (*current_output) & pca->gpio_device.pin_bitmask;
-
-	return 0;
-}
-
-////////////////////////PCAL9555AH//////////////////////////////////
-// from datasheet: Power-up with all channels configured as inputs and weak pull-up resistors
-// The chip has ONLY push-pull mode when a pin is set as output.
-
-#define PCAL9555A_INPUT_PORT0      0x00 // read actual values of pins (either input or output)
-#define PCAL9555A_OUTPUT_PORT0     0x02 // set the voltage value of a pin if configured as output. If no polarity inversion is selected, 1 corresponds to aprox. Vdd and 0 is GND
-#define PCAL9555A_CONFIG_PORT0     0x06 // set pin as input or output. 1 is for input, 0 is for output
 
 void* pcal9555a_create(char* chip_specification, void* parent)
 {
-	struct pcal9555a* pcal = calloc(1, sizeof(struct pcal9555a));
-
-	if (pcal == NULL)
-	{
-		printf("failed to create pcal9555a struct ...\n");
-		return NULL;
-	}
-
-	pcal->gpio_device.device.parent = parent;
-	pcal->gpio_device.gpio_read = pcal9555a_read;
-	pcal->gpio_device.gpio_write = pcal9555a_write;
-	pcal->gpio_device.gpio_toggle = pcal9555a_toggle;
-	pcal->gpio_device.gpio_get_output = pcal9555a_get_output;
-	pcal->gpio_device.pin_bitmask = extract_parameter_value(chip_specification, "pin_bitmask");
-	pcal->gpio_device.opendrain = extract_parameter_value(chip_specification, "opendrain");
-	pcal->gpio_device.active_level = extract_parameter_value(chip_specification, "active_level");
-	pcal->addr = extract_parameter_value(chip_specification, "addr");
-	pcal->port = extract_parameter_value(chip_specification, "port");
-
-	return pcal;
+	return gpio_expander_create(chip_specification, parent, &pcal9555a_chip);
 }
-
-int pcal9555a_read(void* pcal9555a, unsigned char* bit_value_buffer)
-{
-	struct pcal9555a* pcal = (struct pcal9555a*)pcal9555a;
-	struct i2c_device* parent = (void*)pcal->gpio_device.device.parent;
-	unsigned char addr_plus_write = (pcal->addr << 1);
-	unsigned char addr_plus_read = (pcal->addr << 1) | 1;
-	unsigned char input_cmd = PCAL9555A_INPUT_PORT0 + pcal->port;
-	int status = 0;
-
-	status = parent->i2c_start(parent);
-	if (status) return status;
-	status = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (status) return status;
-	status = parent->i2c_write(parent, input_cmd, I2C_TYPE_GPIO);
-	if (status) return status;
-	status = parent->i2c_start(parent);
-	if (status) return status;
-	status = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (status) return status;
-	status = parent->i2c_read(parent, bit_value_buffer, 1, I2C_TYPE_GPIO);
-	if (status) return status;
-	status = parent->i2c_stop(parent);
-
-	//mask away unwanted value;
-	*bit_value_buffer = (*bit_value_buffer) & (pcal->gpio_device.pin_bitmask);
-
-	return status;
-}
-
-int pcal9555a_write(void* pcal9555a, unsigned char bits_value)
-{
-	struct pcal9555a* pcal = (struct pcal9555a*)pcal9555a;
-	// since the chip has no opendrain mode for a pin set as output, it is implied that when opendrain is selected, the pin must be in input mode
-	pcal9555a_set_direction(pcal, pcal->gpio_device.pin_bitmask);
-	return pcal9555a_set_output(pcal, bits_value);
-}
-
-int pcal9555a_toggle(void* pcal9555a)
-{
-	struct pcal9555a* pcal = (struct pcal9555a*)pcal9555a;
-	unsigned char current_output;
-	int result = pcal9555a_get_output(pcal, &current_output);
-
-	if (result) {
-		return result;
-	}
-	return pcal9555a_set_output(pcal, ~current_output);
-}
-
-int pcal9555a_set_direction(struct pcal9555a* pcal, unsigned char value)
-{
-	struct i2c_device* parent = (void*)pcal->gpio_device.device.parent;
-	unsigned char addr_plus_write = (pcal->addr << 1);
-	unsigned char addr_plus_read = (pcal->addr << 1) | 1;
-	unsigned char config_cmd = PCAL9555A_CONFIG_PORT0 + pcal->port;
-	unsigned char config_reg_initial_value[1];
-	int status = 0;
-
-	// first read the value of PCAL9555A_CONFIG_PORT0/1. It is important not to break the initial setup bcu finds.
-	status = parent->i2c_start(parent);
-	if (status) return status;
-	status = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (status) return status;
-	status = parent->i2c_write(parent, config_cmd, I2C_TYPE_GPIO);
-	if (status) return status;
-	status = parent->i2c_start(parent);
-	if (status) return status;
-	status = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (status) return status;
-	status = parent->i2c_read(parent, config_reg_initial_value, 1, I2C_TYPE_GPIO);
-	if (status) return status;
-	status = parent->i2c_stop(parent);
-	if (status) return status;
-	unsigned char config_reg_final_value;
-
-	if (pcal->gpio_device.opendrain <= 0) { // pin is output
-		config_reg_final_value = ~value & config_reg_initial_value[0];
-	}
-	else { // pins are input
-		config_reg_final_value = value | config_reg_initial_value[0];
-	}
-
-	// write the new calculated value on the PCAL9555A_CONFIG_PORT0/1
-	status = parent->i2c_start(parent);
-	if (status) return status;
-	status = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (status) return status;
-	status = parent->i2c_write(parent, config_cmd, I2C_TYPE_GPIO);
-	if (status) return status;
-	status = parent->i2c_write(parent, config_reg_final_value, I2C_TYPE_GPIO);
-	if (status) return status;
-	status = parent->i2c_stop(parent);
-	return status;
-}
-
-int pcal9555a_set_output(struct pcal9555a* pcal, unsigned char bits_value)
-{
-	struct i2c_device* parent = (void*)pcal->gpio_device.device.parent;
-	unsigned char addr_plus_write = (pcal->addr << 1);
-	unsigned char addr_plus_read = (pcal->addr << 1) | 1;
-	unsigned char output_cmd = PCAL9555A_OUTPUT_PORT0 + pcal->port;
-	unsigned char output_reg_initial_value[1];
-	int status = 0;
-
-	status = parent->i2c_start(parent);
-	if (status) return status;
-	status = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (status) return status;
-	status = parent->i2c_write(parent, output_cmd, I2C_TYPE_GPIO);
-	if (status) return status;
-	status = parent->i2c_start(parent);
-	if (status) return status;
-	status = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (status) return status;
-	status = parent->i2c_read(parent, output_reg_initial_value, 1, I2C_TYPE_GPIO);
-	if (status) return status;
-	status = parent->i2c_stop(parent);
-	if (status) return status;
-
-	unsigned char output_reg_final_value = (output_reg_initial_value[0] & ~pcal->gpio_device.pin_bitmask) |
-		(bits_value & pcal->gpio_device.pin_bitmask);
-
-	status = parent->i2c_start(parent);
-	if (status) return status;
-	status = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (status) return status;
-	status = parent->i2c_write(parent, output_cmd, I2C_TYPE_GPIO);
-	if (status) return status;
-	status = parent->i2c_write(parent, output_reg_final_value, I2C_TYPE_GPIO);
-	if (status) return status;
-	status = parent->i2c_stop(parent);
-	return status;
-}
-
-int pcal9555a_get_output(void* pcal9555a, unsigned char* current_output)
-{
-	struct pcal9555a* pcal = (struct pcal9555a*)pcal9555a;
-	struct i2c_device* parent = (void*)pcal->gpio_device.device.parent;
-	unsigned char addr_plus_write = (pcal->addr << 1);
-	unsigned char addr_plus_read = (pcal->addr << 1) | 1;
-	unsigned char output_cmd = PCAL9555A_OUTPUT_PORT0 + pcal->port;
-	int status = 0;
-
-	status = parent->i2c_start(parent);
-	if (status) return status;
-	status = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (status) return status;
-	status = parent->i2c_write(parent, output_cmd, I2C_TYPE_GPIO);
-	if (status) return status;
-	status = parent->i2c_start(parent);
-	if (status) return status;
-	status = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (status) return status;
-	status = parent->i2c_read(parent, current_output, 1, I2C_TYPE_GPIO);
-	if (status) return status;
-	status = parent->i2c_stop(parent);
-	return status;
-}
-
-////////////////////////PCAL6524H//////////////////////////////////
 
 void* pcal6524h_create(char* chip_specification, void* parent)
 {
-	struct pcal6524h* pca = (struct pcal6524h*)malloc(sizeof(struct pcal6524h));
-	if (pca == NULL)
-	{
-		printf("malloc failed\n");
-		return NULL;
-	}
-	pca->gpio_device.device.parent = parent;
-	pca->gpio_device.gpio_read = pcal6524h_read;
-	pca->gpio_device.gpio_write = pcal6524h_write;
-	pca->gpio_device.gpio_toggle = pcal6524h_toggle;
-	pca->gpio_device.gpio_get_output = pcal6524h_get_output;
-	pca->gpio_device.pin_bitmask = extract_parameter_value(chip_specification, "pin_bitmask");
-	pca->gpio_device.opendrain = extract_parameter_value(chip_specification, "opendrain");
-	pca->gpio_device.active_level = extract_parameter_value(chip_specification, "active_level");
-
-	pca->addr = extract_parameter_value(chip_specification, "addr");
-	pca->port = extract_parameter_value(chip_specification, "port");
-
-	return pca;
+	return gpio_expander_create(chip_specification, parent, &pcal6524h_chip);
 }
 
-int pcal6524h_write(void* pcal6524h, unsigned char bit_value)
-{
-	struct pcal6524h* pca = pcal6524h;
-
-	if (pca->gpio_device.opendrain > 0){
-		pcal6524h_set_output(pca, ~pca->gpio_device.pin_bitmask);
-		return pcal6524h_set_direction(pca, bit_value);
-	}
-
-	pcal6524h_set_direction(pca, ~pca->gpio_device.pin_bitmask);
-	return pcal6524h_set_output(pca, bit_value);
-}
-int pcal6524h_set_output(struct pcal6524h* pcal6524h, unsigned char bit_value)
-{
-	struct pcal6524h* pca = pcal6524h;
-	struct i2c_device* parent = (void*)pca->gpio_device.device.parent;
-	unsigned char addr_plus_write = (pca->addr << 1) + 0;
-	unsigned char addr_plus_read = (pca->addr << 1) + 1;
-
-	unsigned char output_cmd = (pca->port) + 0x04; //x04h is the output command for port 0
-	unsigned char current_output[1];
-	int bSucceed = 0;
-
-	//read current output register
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, current_output, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	unsigned char output_data = (current_output[0] & (~pca->gpio_device.pin_bitmask)) | (bit_value & pca->gpio_device.pin_bitmask);
-	//read current input register
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_data, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	return 0;
-}
-
-int pcal6524h_get_direction(void* pcal6524h, unsigned char* bit_value_buffer)
-{
-	struct pcal6524h* pca = pcal6524h;
-	struct i2c_device* parent = (void*)pca->gpio_device.device.parent;
-	unsigned char addr_plus_write = (pca->addr << 1) + 0;
-	unsigned char addr_plus_read = (pca->addr << 1) + 1;
-	unsigned char input_cmd = (pca->port) + 0x0C; //x0Ch is the io configuration command
-	int bSucceed = 0;
-
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, input_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, bit_value_buffer, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	if (pca->gpio_device.opendrain <= 0)
-		(*bit_value_buffer) = ~(*bit_value_buffer);
-
-	//mask away unwanted value;
-	*bit_value_buffer = (*bit_value_buffer) & (pca->gpio_device.pin_bitmask);
-	return 0;
-}
-
-int pcal6524h_read(void* pcal6524h, unsigned char* bit_value_buffer)
-{
-	struct pcal6524h* pca = pcal6524h;
-	if (pca->gpio_device.opendrain > 0)
-		return pcal6524h_get_direction(pca, bit_value_buffer);
-	struct i2c_device* parent = (void*)pca->gpio_device.device.parent;
-	unsigned char addr_plus_write = (pca->addr << 1) + 0;
-	unsigned char addr_plus_read = (pca->addr << 1) + 1;
-	unsigned char input_cmd = (pca->port) + 0x00; //x00h is the input command
-	int bSucceed = 0;
-
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, input_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, bit_value_buffer, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	//mask away unwanted value;
-	*bit_value_buffer = (*bit_value_buffer) & (pca->gpio_device.pin_bitmask);
-	return 0;
-}
-
-int pcal6524h_set_direction(struct pcal6524h* pca, unsigned char value)
-{
-	struct i2c_device* parent = (void*)pca->gpio_device.device.parent;
-	unsigned char addr_plus_write = (pca->addr << 1) + 0;
-	unsigned char addr_plus_read = (pca->addr << 1) + 1;
-
-	unsigned char configure_cmd = (pca->port) + 0x0C; //x0Ch is the io configuration command
-	unsigned char current_config;
-	int bSucceed = 0;
-
-	//read current configuration register
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, configure_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, &current_config, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	unsigned char input_bitmask = (value | (~pca->gpio_device.pin_bitmask)) & (current_config | pca->gpio_device.pin_bitmask);
-
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, configure_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, input_bitmask, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	return 0;
-}
-
-int pcal6524h_toggle(void* pcal6524h)
-{
-	struct pcal6524h* pca = pcal6524h;
-	struct i2c_device* parent = (void*)pca->gpio_device.device.parent;
-	unsigned char addr_plus_write = (pca->addr << 1) + 0;
-	unsigned char addr_plus_read = (pca->addr << 1) + 1;
-
-	unsigned char output_cmd = (pca->port) + 0x04; //x04h is the output command for port 0
-	unsigned char current_output[1];
-	int bSucceed = 0;
-
-	//read current output register
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, current_output, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	unsigned char output_data = current_output[0] ^ pca->gpio_device.pin_bitmask;
-	//read current input register
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_data, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	return 0;
-}
-
-int pcal6524h_get_output(void* pcal6524h, unsigned char* current_output)
-{
-	struct pcal6524h* pca = pcal6524h;
-	struct i2c_device* parent = (void*)pca->gpio_device.device.parent;
-	unsigned char addr_plus_write = (pca->addr << 1) + 0;
-	unsigned char addr_plus_read = (pca->addr << 1) + 1;
-	unsigned char output_cmd = (pca->port) + 0x04; //x04h is the output command for port 0
-	int bSucceed = 0;
-
-	if (pca->gpio_device.opendrain > 0)
-		output_cmd = (pca->port) + 0xC;
-
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, current_output, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	*current_output = (*current_output) & pca->gpio_device.pin_bitmask;
-
-	return 0;
-}
-
-////////////////////////ADP5585//////////////////////////////////
 void* adp5585_create(char* chip_specification, void* parent)
 {
-	struct adp5585* adp = (struct adp5585*)malloc(sizeof(struct adp5585));
-	if (adp == NULL)
-	{
-		printf("malloc failed\n");
-		return NULL;
-	}
-	adp->gpio_device.device.parent = parent;
-	adp->gpio_device.gpio_read = adp5585_read;
-	adp->gpio_device.gpio_write = adp5585_write;
-	adp->gpio_device.gpio_toggle = adp5585_toggle;
-	adp->gpio_device.gpio_get_output = adp5585_get_output;
-	adp->gpio_device.pin_bitmask = extract_parameter_value(chip_specification, "pin_bitmask");
-	adp->gpio_device.opendrain = extract_parameter_value(chip_specification, "opendrain");
-	adp->gpio_device.active_level = extract_parameter_value(chip_specification, "active_level");
-
-	adp->addr = extract_parameter_value(chip_specification, "addr");
-	adp->port = extract_parameter_value(chip_specification, "port");
-
-	if (adp->gpio_device.opendrain <= 0)
-		adp5585_set_direction(adp, adp->gpio_device.pin_bitmask);
-	else
-		adp5585_set_output(adp, ~adp->gpio_device.pin_bitmask);
-
-	return adp;
+	return gpio_expander_create(chip_specification, parent, &adp5585_chip);
 }
-
-int adp5585_write(void* adp5585, unsigned char bit_value)
-{
-	struct adp5585* adp = adp5585;
-	if (adp->gpio_device.opendrain > 0)
-		return adp5585_set_direction(adp, bit_value);
-
-	return adp5585_set_output(adp, bit_value);
-}
-int adp5585_set_output(struct adp5585* adp5585, unsigned char bit_value)
-{
-	struct adp5585* adp = adp5585;
-	struct i2c_device* parent = (void*)adp->gpio_device.device.parent;
-	unsigned char addr_plus_write = (adp->addr << 1) + 0;
-	unsigned char addr_plus_read = (adp->addr << 1) + 1;
-
-	unsigned char output_cmd = (adp->port) + 0x23; //x23h is the output command for port a
-	unsigned char current_output[1];
-	int bSucceed = 0;
-
-	//read current output register
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, current_output, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	unsigned char output_data = (current_output[0] & (~adp->gpio_device.pin_bitmask)) | (bit_value & adp->gpio_device.pin_bitmask);
-	//read current input register
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_data, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	return 0;
-}
-
-int adp5585_read(void* adp5585, unsigned char* bit_value_buffer)
-{
-	struct adp5585* adp = adp5585;
-	struct i2c_device* parent = (void*)adp->gpio_device.device.parent;
-	unsigned char addr_plus_write = (adp->addr << 1) + 0;
-	unsigned char addr_plus_read = (adp->addr << 1) + 1;
-	unsigned char input_cmd = (adp->port) + 0x23; //x15h is the input status reg, will only be used when INPUT
-	int bSucceed = 0;
-
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, input_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, bit_value_buffer, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	//mask away unwanted value;
-	*bit_value_buffer = (*bit_value_buffer) & (adp->gpio_device.pin_bitmask);
-
-	return 0;
-}
-
-int adp5585_set_direction(struct adp5585* adp, unsigned char value)
-{
-	struct i2c_device* parent = (void*)adp->gpio_device.device.parent;
-	unsigned char addr_plus_write = (adp->addr << 1) + 0;
-	unsigned char addr_plus_read = (adp->addr << 1) + 1;
-
-	unsigned char configure_cmd = (adp->port) + 0x27; //x27h is the Direction_A reg
-	unsigned char current_config;
-	int bSucceed = 0;
-
-	//read current configuration register
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, configure_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, &current_config, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	unsigned char input_bitmask = (value | (~adp->gpio_device.pin_bitmask)) & (current_config | adp->gpio_device.pin_bitmask);
-
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, configure_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, input_bitmask, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	return 0;
-}
-
-int adp5585_toggle(void* adp5585)
-{
-	(void)adp5585;
-	printf("adp5585_toggle: TBD\n");
-
-	return 0;
-}
-
-int adp5585_get_output(void* adp5585, unsigned char* current_output)
-{
-	struct adp5585* adp = adp5585;
-	struct i2c_device* parent = (void*)adp->gpio_device.device.parent;
-	unsigned char addr_plus_write = (adp->addr << 1) + 0;
-	unsigned char addr_plus_read = (adp->addr << 1) + 1;
-	unsigned char output_cmd = (adp->port) + 0X23; //x23h is the output command for port A
-	int bSucceed = 0;
-
-	if (adp->gpio_device.opendrain > 0)
-		output_cmd = (adp->port) + 0x27;
-
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_cmd, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, current_output, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	*current_output = (*current_output) & adp->gpio_device.pin_bitmask;
-
-	return 0;
-}
-
-////////////////////////PCA9670//////////////////////////////////
 
 void* pca9670_create(char* chip_specification, void* parent)
 {
-	struct pca9670* pca = (struct pca9670*)malloc(sizeof(struct pca9670));
-	if (pca == NULL)
-	{
-		printf("malloc failed\n");
-		return NULL;
-	}
-	pca->gpio_device.device.parent = parent;
-	pca->gpio_device.gpio_read = pca9670_read;
-	pca->gpio_device.gpio_write = pca9670_write;
-	pca->gpio_device.gpio_get_output = pca9670_get_output;
-	pca->gpio_device.pin_bitmask = extract_parameter_value(chip_specification, "pin_bitmask");
-	pca->gpio_device.opendrain = extract_parameter_value(chip_specification, "opendrain");
-	pca->gpio_device.active_level = extract_parameter_value(chip_specification, "active_level");
-
-	pca->addr = extract_parameter_value(chip_specification, "addr");
-	pca->port = extract_parameter_value(chip_specification, "port");
-
-	return pca;
-}
-
-int pca9670_write(void* pca9670, unsigned char bit_value)
-{
-	struct pca9670* pca = pca9670;
-
-	return pca9670_set_output(pca, bit_value);
-}
-
-int pca9670_set_output(struct pca9670* pca9670, unsigned char bit_value)
-{
-	struct pca9670* pca = pca9670;
-	struct i2c_device* parent = (void*)pca->gpio_device.device.parent;
-	unsigned char addr_plus_write = (pca->addr << 1) + 0;
-	unsigned char addr_plus_read = (pca->addr << 1) + 1;
-	unsigned char current_output[1];
-	int bSucceed = 0;
-
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, current_output, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	unsigned char output_data = (current_output[0] & (~pca->gpio_device.pin_bitmask)) | (bit_value & pca->gpio_device.pin_bitmask);
-	//read current input register
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, output_data, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	return 0;
-}
-
-int pca9670_read(void* pca9670, unsigned char* bit_value_buffer)
-{
-	struct pca9670* pca = pca9670;
-	struct i2c_device* parent = (void*)pca->gpio_device.device.parent;
-	unsigned char addr_plus_read = (pca->addr << 1) + 1;
-	int bSucceed = 0;
-
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, bit_value_buffer, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	//mask away unwanted value;
-	*bit_value_buffer = (*bit_value_buffer) & (pca->gpio_device.pin_bitmask);
-	return 0;
-}
-
-int pca9670_get_output(void* pca9670, unsigned char* current_output)
-{
-	struct pca9670* pca = pca9670;
-	struct i2c_device* parent = (void*)pca->gpio_device.device.parent;
-	unsigned char addr_plus_read = (pca->addr << 1) + 1;
-	int bSucceed = 0;
-
-	bSucceed = parent->i2c_start(parent);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_read(parent, current_output, 1, I2C_TYPE_GPIO);
-	if (bSucceed) return bSucceed;
-	bSucceed = parent->i2c_stop(parent);
-	if (bSucceed) return bSucceed;
-
-	*current_output = (*current_output) & pca->gpio_device.pin_bitmask;
-
-	return 0;
+	return gpio_expander_create(chip_specification, parent, &pca9670_chip);
 }

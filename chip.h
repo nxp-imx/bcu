@@ -280,91 +280,18 @@ int pac1934_snapshot(void* pac1934);
 int pac1934_get_data(void* pac1934, struct pac193x_reg_data* pac_reg);
 void* pac1934_create(char* chip_specification, void* parent);
 ////////////////////////////////////////////////////////////////////////
-struct pca6408a {
+struct gpio_expander_chip;
+struct gpio_expander {
 	struct gpio_device gpio_device;
 	int addr;
-	unsigned char pin_bitmask; //specify which pin to use
+	int port;
+	const struct gpio_expander_chip *chip;
 };
-int pca6408a_read(void* pca6408a, unsigned char* bit_value_buffer);
-int pca6408a_write(void* pca6408a, unsigned char bit_value);
-int pca6408a_toggle(void* pca6408a);
 void* pca6408a_create(char* chip_specification, void* parent);
-int pca6408a_set_direction(struct pca6408a* pca, unsigned char value);
-int pca6408a_get_direction(void* pca6408a, unsigned char* bit_value_buffer);
-int pca6408a_set_output(struct pca6408a* pca, unsigned char value);
-int pca6408a_get_output(void* pca6408a, unsigned char* current_output);
-////////////////////////////////////////////////////////////////////////
-struct pca6416a {
-	struct gpio_device gpio_device;
-	int addr;
-	int port;
-	unsigned char pin_bitmask; //specify which pin to use
-};
-int pca6416a_read(void* pca6416a, unsigned char* bit_value_buffer);
-int pca6416a_write(void* pca6416a, unsigned char bit_value);
-int pca6416a_toggle(void* pca6416a);
 void* pca6416a_create(char* chip_specification, void* parent);
-int pca6416a_set_direction(struct pca6416a* pca, unsigned char value);
-int pca6416a_get_direction(void* pca6416a, unsigned char* bit_value_buffer);
-int pca6416a_set_output(struct pca6416a* pca, unsigned char value);
-int pca6416a_get_output(void* pca6416a, unsigned char* current_output);
-
-////////////////////////////////////////////////////////////////////////
-struct pcal9555a {
-	struct gpio_device gpio_device;
-	int addr;
-	int port;
-	unsigned char pin_bitmask; //specify which pin to use
-};
-int pcal9555a_read(void* pcal9555a, unsigned char* bit_value_buffer);
-int pcal9555a_write(void* pcal9555a, unsigned char bit_value);
-int pcal9555a_toggle(void* pcal9555a);
 void* pcal9555a_create(char* chip_specification, void* parent);
-int pcal9555a_set_direction(struct pcal9555a* pca, unsigned char value);
-int pcal9555a_set_output(struct pcal9555a* pca, unsigned char value);
-int pcal9555a_get_output(void* pcal9555a, unsigned char* current_output);
-
-////////////////////////////////////////////////////////////////////////
-struct pcal6524h {
-	struct gpio_device gpio_device;
-	int addr;
-	int port;
-	unsigned char pin_bitmask; //specify which pin to use
-};
-int pcal6524h_read(void* pcal6524h, unsigned char* bit_value_buffer);
-int pcal6524h_write(void* pcal6524h, unsigned char bit_value);
-int pcal6524h_toggle(void* pcal6524h);
 void* pcal6524h_create(char* chip_specification, void* parent);
-int pcal6524h_set_direction(struct pcal6524h* pca, unsigned char value);
-int pcal6524h_set_output(struct pcal6524h* pca, unsigned char value);
-int pcal6524h_get_output(void* pcal6524h, unsigned char* current_output);
-////////////////////////////////////////////////////////////////////////
-struct adp5585 {
-	struct gpio_device gpio_device;
-	int addr;
-	int port;
-	unsigned char pin_bitmask; //specify which pin to use
-};
-int adp5585_read(void* adp5585, unsigned char* bit_value_buffer);
-int adp5585_write(void* adp5585, unsigned char bit_value);
-int adp5585_toggle(void* adp5585);
 void* adp5585_create(char* chip_specification, void* parent);
-int adp5585_set_direction(struct adp5585* pca, unsigned char value);
-int adp5585_set_output(struct adp5585* pca, unsigned char value);
-int adp5585_get_output(void* adp5585, unsigned char* current_output);
-////////////////////////////////////////////////////////////////////////
-struct pca9670 {
-	struct gpio_device gpio_device;
-	int addr;
-	int port;
-	unsigned char pin_bitmask; //specify which pin to use
-};
-int pca9670_read(void* pca9670, unsigned char* bit_value_buffer);
-int pca9670_write(void* pca9670, unsigned char bit_value);
-int pca9670_toggle(void* pca9670);
 void* pca9670_create(char* chip_specification, void* parent);
-int pca9670_set_direction(struct pca9670* pca, unsigned char value);
-int pca9670_set_output(struct pca9670* pca, unsigned char value);
-int pca9670_get_output(void* pca9670, unsigned char* current_output);
 
 #endif //CHIP_H
