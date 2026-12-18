@@ -3275,6 +3275,22 @@ static int server_monitor(struct options_setting* setting)
 	server_addr.sin_port = htons(PORT);
 	server_addr.sin_addr.s_addr = htonl(INADDR_ANY);
 
+#ifdef _WIN32
+	{
+		BOOL reuse = TRUE;
+
+		setsockopt(serverSocket, SOL_SOCKET, SO_REUSEADDR,
+			   (const char*)&reuse, sizeof(reuse));
+	}
+#else
+	{
+		int reuse = 1;
+
+		setsockopt(serverSocket, SOL_SOCKET, SO_REUSEADDR,
+			   &reuse, sizeof(reuse));
+	}
+#endif
+
 	ret = bind(serverSocket, (struct sockaddr*)&server_addr, sizeof(server_addr));
 #ifdef _WIN32
 	if (ret == SOCKET_ERROR)
