@@ -3099,7 +3099,6 @@ GET_PATH3:
 			fprintf(fptr, "\n");
 		}
 		fclose(fptr);
-		free(setting->dumpname);
 	}
 	printf("%s", g_vt_clear);
 	printf("%s", g_vt_home);
@@ -3899,7 +3898,6 @@ retry:
 			fprintf(fptr, "\n");
 		}
 		fclose(fptr);
-		free(setting->dumpname);
 	}
 #endif
 	return 0;
@@ -4319,6 +4317,7 @@ int main(int argc, char** argv)
 	}
 
 	if (parse_options(cmd, argc, argv, &setting) == -1) {
+		free(setting.dumpname);
 		return EXIT_FAILURE;
 	}
 
@@ -4354,6 +4353,7 @@ int main(int argc, char** argv)
 			printf("%sboard rev in EEPROM and provided <-board=> MISMATCH!%s\n", g_vt_red, g_vt_default);
 			printf("%sIf the board has been reworked to a new revision, please use the below command to update the value in EEPROM:%s\n", g_vt_yellow, g_vt_default);
 			printf("\n%s# ./bcu eeprom -w -board=[new BOARDNAME showed in cmd lsboard]%s\n", g_vt_red, g_vt_default);
+			free(setting.dumpname);
 			return -1;
 		}
 		if (val < 0 && val != -10)
@@ -4373,13 +4373,18 @@ int main(int argc, char** argv)
 		printf("Trying to create new config file to %s ...\n", yamfile);
 		writeConf();
 		if (readConf(setting.board, &setting) < 0)
+		{
+			free(setting.dumpname);
 			return -1;
+		}
 		break;
 	case -2:
 		printf("config file read error, please check or delete config file: %s and try again.\n", yamfile);
+		free(setting.dumpname);
 		return -2;
 		break;
 	case -3:
+		free(setting.dumpname);
 		return -3;
 		break;
 	default:
@@ -4507,5 +4512,6 @@ int main(int argc, char** argv)
 	}
 	
 	printf("done\n");
+	free(setting.dumpname);
 	return 0;
 }
