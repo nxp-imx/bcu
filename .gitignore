@@ -4,6 +4,11 @@ Makefile
 version.h
 CMakeFiles/
 CMakeCache.txt
+/build/
+/bcu
+/bcu_mac
+/bcu.exe
+/trans.log
 bcu_1.*
 bcu_2.*
 bcu_3.*
