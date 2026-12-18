@@ -40,15 +40,15 @@ jobs:
           submodules: true
           persist-credentials: false
 
-      - name: Build with Ubuntu 20.04 Docker
+      - name: Build with Ubuntu 24.04 Docker
         if: runner.os == 'Linux'
         run: |
           # The multi-arch image runs natively on each Ubuntu runner.
           docker run --rm --volume "$GITHUB_WORKSPACE:/workspace" --workdir /workspace \
             --env CI_BUILD_VERSION --env DEBIAN_FRONTEND=noninteractive --env TZ=UTC \
-            ubuntu:20.04 bash -euc '
+            ubuntu:24.04 bash -euc '
               apt-get update
-              apt-get install -y libyaml-dev libftdi1-dev libusb-1.0-0-dev libncurses5-dev cmake build-essential pkg-config git
+              apt-get install -y libyaml-dev libftdi1-dev libusb-1.0-0-dev libncurses-dev cmake build-essential pkg-config git
               git config --global --add safe.directory /workspace
               cmake -S . -B build
               cmake --build build --parallel
