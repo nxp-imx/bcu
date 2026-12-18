@@ -3999,8 +3999,8 @@ int check_board_eeprom(struct board_info* board, int retmode)
 
 			struct eeprom_device* eeprom = end_point;
 			status = bcu_eeprom_checkboard(eeprom, board->eeprom_data);
-			if (board->mappings[j].type == bcu_eeprom)
-				free_device_linkedlist_backward(end_point);
+			free_device_linkedlist_backward(end_point);
+			head = NULL;
 			ft4232h_i2c_remove_all(enable_exit_handler);
 
 			if (status == 0)
