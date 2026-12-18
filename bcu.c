@@ -1643,53 +1643,6 @@ static int eeprom(struct options_setting* setting)
 	return 0;
 }
 
-/*
-test code for testing monitor
-void monitor_test(struct options_setting* setting)
-{
-	signal(SIGINT, handle_sigint);
-	struct board_info* board=get_board(setting->board);
-	char* previous_path=NULL;
-	void* head=NULL;
-	void* end_point=NULL;
-
-	float voltage=0;
-	float current=0;
-	float power=0;
-
-	//if(1)
-	while(!GV_MONITOR_TERMINATED)
-	{
-		int i=0;//i is the index of all mappings
-		while(board->mappings[i].name!=NULL)
-		{
-			if(board->mappings[i].type==power)
-			{
-				end_point=build_device_linkedlist_smart2(&head,board->mappings[i].path,head,previous_path);
-				previous_path=board->mappings[i].path;
-
-				if(end_point==NULL){
-					printf("monitor:failed to build device linkedlist\n");
-					return;
-				}
-				//struct power_device* pd= end_point;
-				//pd->power_get_voltage(pd,&voltage);
-				//msleep(1);
-				//pd->power_get_current(pd,&current);
-				//float power=current*voltage;
-
-
-			}
-			i++;
-		}
-		msleep(500);
-
-	}
-	free_device_linkedlist_backward(end_point);
-	return;
-}
-*/
-
 #ifdef _WIN32
 #include <conio.h>
 #else
@@ -4414,17 +4367,6 @@ int main(int argc, char** argv)
 	{
 		ptc_get_is_enable(&setting);
 	}
-	/*
-	due to the unavoidable large chunk size of monitor() function,
-	it is easier to debug monitor function with a simplified version
-	which is what monitor_test is for
-	*/
-	/*
-	else if(strcmp(cmd, "monitor_test")==0)
-	{
-		monitor_test(&setting);
-	}
-	*/
 	else if (strcmp(cmd, "lsftdi") == 0)
 	{
 		lsftdi(&setting);
