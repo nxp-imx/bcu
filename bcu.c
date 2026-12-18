@@ -40,7 +40,6 @@
 #if defined(linux) || defined(__APPLE__)
 #include <unistd.h>
 #include <sys/ioctl.h>
-#include <stdlib.h>
 #include <curses.h>
 #include "ftdi.h"
 #endif
@@ -53,6 +52,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <limits.h>
+#include <stdlib.h>
 
 #include "port.h"
 #include "bcu_parser.h"
@@ -4401,7 +4401,7 @@ int main(int argc, char** argv)
 	}
 
 	if (parse_options(cmd, argc, argv, &setting) == -1) {
-		return 0;
+		return EXIT_FAILURE;
 	}
 
 	if (strcmp(setting.board, "imx8dxlevk") == 0 ||
