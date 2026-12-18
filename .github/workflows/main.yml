@@ -2,11 +2,8 @@ name: BCU CI
 
 on:
   push:
-    branches:
-      - '**'
     tags:
       - 'bcu_*'
-  pull_request:
 
 permissions:
   contents: read
