@@ -4062,6 +4062,10 @@ static int enable_vt_mode()
 	}
 	return 0;
 #else
+	if (!isatty(STDOUT_FILENO)) {
+		clean_vt_color();
+		return -1;
+	}
 	return 0;
 #endif
 }
