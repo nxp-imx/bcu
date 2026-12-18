@@ -1605,17 +1605,12 @@ static void handle_sigint(int sig)
 static int get_msecond(unsigned long* current_time)
 {
 #ifdef _WIN32
-
-	SYSTEMTIME time;
-	FILETIME ftime;
-	GetSystemTime(&time);
-	SystemTimeToFileTime(&time, &ftime);
-	*current_time = (ftime.dwLowDateTime + ((UINT64)ftime.dwHighDateTime << 32)) / 10000;
+	*current_time = (unsigned long)GetTickCount64();
 
 	return 0;
 #else
 	struct timespec current;
-	clock_gettime(CLOCK_REALTIME, &current);
+	clock_gettime(CLOCK_MONOTONIC, &current);
 	*current_time = current.tv_sec * 1000.00 + current.tv_nsec / 1000000;
 	return 0;
 #endif
