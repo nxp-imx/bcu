@@ -2113,8 +2113,10 @@ GET_PATH1:
 				{
 					break;
 				}
-				else
+				else {
 					cannotacc = 1;
+					msleep(1);
+				}
 			}
 			if (b == 50)
 			{
@@ -3546,8 +3548,10 @@ retry:
 				{
 					break;
 				}
-				else
+				else {
 					cannotacc = 1;
+					msleep(1);
+				}
 			}
 			if (b == 50)
 			{
