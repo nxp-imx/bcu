@@ -1,6 +1,5 @@
 *.patch
 *.cmake
-*.yaml
 Makefile
 version.h
 CMakeFiles/
