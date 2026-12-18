@@ -592,7 +592,7 @@ void data_minus_1(struct ftdi_eeprom_user_area* data)
 	data->sn -= 0x0101;
 }
 
-char* get_code_definition(int field, int code_idx)
+char* get_code_definition(int field, unsigned int code_idx)
 {
 	int i = 0;
 	while (ftdi_eeprom_field[i].definition != NULL)
@@ -619,7 +619,7 @@ void bcu_random_sn(unsigned char* sn, int len)
 #endif
 	for (i = 0; i < len; i++)
 	{
-		sprintf(&sn[i], "%1X", rand() % 16);
+		sprintf((char *)&sn[i], "%1X", rand() % 16);
 	}
 	sn[i] = 0;
 }
