@@ -87,8 +87,29 @@ jobs:
           path: ${{ matrix.asset }}
           if-no-files-found: error
 
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libyaml-dev libftdi1-dev libusb-1.0-0-dev libncurses-dev pkg-config
+
+      - name: Run regression tests
+        run: python3 tests/run_tests.py
+
+      - name: Run regression tests with ASan and UBSan
+        env:
+          CFLAGS: -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
+        run: python3 tests/run_tests.py
+
   deploy:
-    needs: build
+    needs: [build, test]
     if: startsWith(github.ref, 'refs/tags/bcu_')
     runs-on: ubuntu-latest
     permissions:
