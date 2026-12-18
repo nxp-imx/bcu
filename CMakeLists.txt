@@ -4,6 +4,10 @@ set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 #set(CMAKE_BUILD_TYPE Debug)
 
+if (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        add_compile_options(-Wall -Wextra)
+endif ()
+
 if (CMAKE_HOST_WIN32)
         set(WINDOWS 1)
 elseif (CMAKE_HOST_APPLE)
