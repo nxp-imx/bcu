@@ -44,25 +44,25 @@ extern char GV_LOCATION_ID[];
 
 struct name_and_init_func chip_list[] =
 {
-	"pca9548", pca9548_create,
-	"ft4232h_i2c", ft4232h_i2c_create,
-	"ft4232h_gpio", ft4232h_gpio_create,
-	"ft4232h_eeprom", ft4232h_eeprom_create,
-	"pac1934", pac1934_create,
-	"pca6408a", pca6408a_create,
-	"pca6416a", pca6416a_create,
-	"pca9655e", pca6416a_create,
-	"pcal6524h", pcal6524h_create,
-	"pca9670", pca9670_create,
-	"adp5585", adp5585_create,
-	"at24cxx", at24cxx_create,
-	"pct2075", pct2075_create,
-	"sa56004", sa56004_create,
-	"ptc_revA", ptc_revA_create,
-	"pcal9555a", pcal9555a_create,
-	"pca9847", pca9847_create,
-	"pca9847_s32n79_i2cmux", pca9847_s32n79_i2cmux_create,
-	"at24c01_s32n79_rcon", at24c01_s32n79_rcon_create,
+	{"pca9548", pca9548_create},
+	{"ft4232h_i2c", ft4232h_i2c_create},
+	{"ft4232h_gpio", ft4232h_gpio_create},
+	{"ft4232h_eeprom", ft4232h_eeprom_create},
+	{"pac1934", pac1934_create},
+	{"pca6408a", pca6408a_create},
+	{"pca6416a", pca6416a_create},
+	{"pca9655e", pca6416a_create},
+	{"pcal6524h", pcal6524h_create},
+	{"pca9670", pca9670_create},
+	{"adp5585", adp5585_create},
+	{"at24cxx", at24cxx_create},
+	{"pct2075", pct2075_create},
+	{"sa56004", sa56004_create},
+	{"ptc_revA", ptc_revA_create},
+	{"pcal9555a", pcal9555a_create},
+	{"pca9847", pca9847_create},
+	{"pca9847_s32n79_i2cmux", pca9847_s32n79_i2cmux_create},
+	{"at24c01_s32n79_rcon", at24c01_s32n79_rcon_create},
 };
 int num_of_chips = sizeof(chip_list) / sizeof(struct name_and_init_func);
 
@@ -91,7 +91,7 @@ float ptc_revA_read(void *ptc_revA, unsigned int register_addr)
 	struct i2c_device *parent = (void *)ptc->ptc_dev.device.parent;
 	char addr_plus_write = (ptc->addr) << 1;
 	char addr_plus_read = (ptc->addr << 1) + 1;
-	int status, i = 0;
+	int status;
 	unsigned char data_buffer[2] = {0};
 	int data = 0;
 
@@ -118,7 +118,6 @@ float ptc_revA_write(void *ptc_revA, unsigned char *data_buffer, unsigned int re
 	struct ptc_revA *ptc = ptc_revA;
 	struct i2c_device *parent = (void *)ptc->ptc_dev.device.parent;
 	char addr_plus_write = (ptc->addr) << 1;
-	char addr_plus_read = (ptc->addr << 1) + 1;
 	int status;
 
 	parent->i2c_start(parent);
@@ -161,7 +160,7 @@ float temp_read(void *pct2075)
 	struct i2c_device *parent = (void *)temp->temp_dev.device.parent;
 	char addr_plus_write = (temp->addr) << 1;
 	char addr_plus_read = (temp->addr << 1) + 1;
-	int status, i = 0;
+	int status;
 	unsigned char data_buffer[2] = {0};
 	short data = 0;
 
@@ -194,9 +193,7 @@ int temp_enable(void *pct2075, int enable)
 	struct pct2075 *temp = pct2075;
 	struct i2c_device *parent = (void *)temp->temp_dev.device.parent;
 	char addr_plus_write = (temp->addr) << 1;
-	int status, i = 0;
-	unsigned char data_buffer[2] = {0};
-	short data = 0;
+	int status;
 
 	parent->i2c_start(parent);
 	status = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_TEMP);
@@ -358,6 +355,8 @@ int at24cxx_read(void* at24cxx, unsigned char* data_buffer, unsigned int startad
 	struct i2c_device* parent = (void*)at24->eeprom_device.device.parent;
 	char addr_plus_write = (at24->addr) << 1;
 	char addr_plus_read = (at24->addr << 1) + 1;
+
+	(void)sn_buf;
 	int status, i = 0;
 
 	parent->i2c_start(parent);
@@ -394,8 +393,9 @@ int at24cxx_write(void* at24cxx, unsigned char* data_buffer, unsigned int starta
 	struct at24cxx* at24 = at24cxx;
 	struct i2c_device* parent = (void*)at24->eeprom_device.device.parent;
 	char addr_plus_write = (at24->addr) << 1;
-	char addr_plus_read = (at24->addr << 1) + 1;
 	int status, i = 0;
+
+	(void)sn_buf;
 
 	parent->i2c_start(parent);
 	status = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_AT24);
@@ -433,7 +433,6 @@ int at24cxx_check_board(void* at24cxx)
 	struct at24cxx* at24 = at24cxx;
 	struct i2c_device* parent = (void*)at24->eeprom_device.device.parent;
 	char addr_plus_write = (at24->addr) << 1;
-	char addr_plus_read = (at24->addr << 1) + 1;
 
 	//refresh the powerister
 	parent->i2c_start(parent);
@@ -660,6 +659,7 @@ void* ft4232h_eeprom_create(char* chip_specification, void* parent)
 		return NULL;
 	}
 
+	(void)chip_specification;
 	ftee->ftdi_info = &g_ftdi_info[0];
 #ifdef _WIN32
 	if (ftee->ftdi_info->ftdi == NULL && g_ftdi_info[1].ftdi)
@@ -828,6 +828,7 @@ int ft4232h_i2c_read(void* ft4232h, unsigned char* data_buffer, int is_nack, int
 	unsigned char in_buffer[MAX_FTDI_BUFFER_SIZE];
 	int i = 0, ftStatus = 0;
 
+	(void)type;
 #ifdef _WIN32
 	if (type == I2C_TYPE_GPIO)
 #endif
@@ -875,6 +876,7 @@ int ft4232h_i2c_readn(void* ft4232h, unsigned char* data_buffer, int type, int l
 	unsigned char in_buffer[MAX_FTDI_BUFFER_SIZE] = {0};
 	int i = 0, ftStatus = 0, j;
 
+	(void)type;
 // #ifdef _WIN32
 // 	if (type == I2C_TYPE_GPIO)
 // #endif
@@ -928,6 +930,7 @@ int ft4232h_i2c_write(void* ft4232h, unsigned char data, int type)
 	unsigned char in_buffer[MAX_FTDI_BUFFER_SIZE];
 	int i = 0, ftStatus = 0;
 
+	(void)type;
 	buffer[i++] = MPSSE_CMD_SET_DATA_BITS_LOWBYTE; //Command to set directions of lower 8 pins and force value on bits set as output
 	buffer[i++] = VALUE_SCLLOW_SDALOW | ft->val_bitmask;
 	buffer[i++] = DIRECTION_SCLOUT_SDAOUT | ft->dir_bitmask;
@@ -1207,6 +1210,7 @@ int ft4232h_gpio_read(void* ft4232h, unsigned char* bit_value_buffer)
 
 int ft4232h_gpio_toggle(void* ft4232h)
 {
+	(void)ft4232h;
 	printf("toggle is not yet implemented!\n");
 	return 0;
 }
@@ -1336,7 +1340,6 @@ int pac1934_write_bipolar(void* pac1934, int value)
 	struct pac1934* pac = pac1934;
 	struct i2c_device* parent = (void*)pac->power_device.device.parent;
 	char addr_plus_write = (pac->addr) << 1;
-	char addr_plus_read = (pac->addr << 1) + 1;
 
 	parent->i2c_start(parent);
 	if(parent->i2c_write(parent, addr_plus_write, I2C_TYPE_PAC1934))
@@ -1362,7 +1365,6 @@ int pac1934_write_no_skip(void* pac1934, int value)
 	struct pac1934* pac = pac1934;
 	struct i2c_device* parent = (void*)pac->power_device.device.parent;
 	char addr_plus_write = (pac->addr) << 1;
-	char addr_plus_read = (pac->addr << 1) + 1;
 
 	parent->i2c_start(parent);
 	if(parent->i2c_write(parent, addr_plus_write, I2C_TYPE_PAC1934))
@@ -1388,7 +1390,6 @@ int pac1934_snapshot(void* pac1934)
 	struct pac1934* pac = pac1934;
 	struct i2c_device* parent = (void*)pac->power_device.device.parent;
 	char addr_plus_write = (pac->addr) << 1;
-	char addr_plus_read = (pac->addr << 1) + 1;
 
 	//refresh the powerister
 	parent->i2c_start(parent);
@@ -1425,7 +1426,6 @@ int pac1934_get_data(void* pac1934, struct pac193x_reg_data* pac_reg)
 	char addr_plus_write = (pac->addr) << 1;
 	char addr_plus_read = (pac->addr << 1) + 1;
 	// unsigned char ctrl[12];
-	int k;
 	#define DATA_LEN 17
 	unsigned char data[DATA_LEN] = {0};
 	unsigned char start_read_reg_base;
@@ -2610,6 +2610,7 @@ int adp5585_set_direction(struct adp5585* adp, unsigned char value)
 
 int adp5585_toggle(void* adp5585)
 {
+	(void)adp5585;
 	printf("adp5585_toggle: TBD\n");
 
 	return 0;
@@ -2735,7 +2736,6 @@ int pca9670_get_output(void* pca9670, unsigned char* current_output)
 {
 	struct pca9670* pca = pca9670;
 	struct i2c_device* parent = (void*)pca->gpio_device.device.parent;
-	unsigned char addr_plus_write = (pca->addr << 1) + 0;
 	unsigned char addr_plus_read = (pca->addr << 1) + 1;
 	int bSucceed = 0;
 
