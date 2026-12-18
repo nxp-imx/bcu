@@ -194,6 +194,25 @@ static void test_chip_specification_lookup(void)
 						  "pac1934") == -1);
 }
 
+static void test_custom_boot_config(void)
+{
+	struct options_setting setting = {0};
+	char value[] = "0x10,0x20";
+	char *argv_missing[] = {"bcu", "set_boot_mode", "custom", NULL};
+	char *argv_value[] = {"bcu", "set_boot_mode", "custom", value, NULL};
+
+	set_options_default(&setting);
+	strcpy(setting.board, "s32n79rdb");
+	assert(parse_options("set_boot_mode", 3, argv_missing, &setting) == -1);
+
+	set_options_default(&setting);
+	strcpy(setting.board, "s32n79rdb");
+	assert(parse_options("set_boot_mode", 4, argv_value, &setting) == 0);
+	assert(setting.boot_config_hex_size == 2);
+	assert(setting.boot_config_hex[0] == 0x10);
+	assert(setting.boot_config_hex[1] == 0x20);
+}
+
 int main(void)
 {
 	test_board_lookup();
@@ -201,6 +220,7 @@ int main(void)
 	test_optional_board_eeprom();
 	test_parameter_strings();
 	test_chip_specification_lookup();
+	test_custom_boot_config();
 	puts("All regression tests passed.");
 	return 0;
 }

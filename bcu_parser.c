@@ -441,6 +441,12 @@ unsigned char boot_config_hex_from_cli[MAX_BOOT_CONFIG_BYTE];
 int read_boot_config_from_cli(struct options_setting* setting, char* config_from_cli)
 {
 	int count = 0;
+
+	if (config_from_cli == NULL)
+	{
+		setting->boot_config_hex_size = 0;
+		return 0;
+	}
 	// Tokenize by comma
 	char* token = strtok(config_from_cli, ",");
 	while (token != NULL && count < MAX_BOOT_CONFIG_BYTE)
@@ -789,6 +795,12 @@ int parse_options(char* cmd, int argc, char** argv, struct options_setting* sett
 						if (strcmp(board->boot_configs[k].name, "custom") == 0)
 						{
 							int read_elements;
+
+							if (i + 1 >= argc)
+							{
+								printf("You provided custom as boot mode. Read help on how to use it!\n");
+								return -1;
+							}
 							read_elements = read_boot_config_from_cli(setting, argv[++i]);
 							if (read_elements == 0)
 							{
