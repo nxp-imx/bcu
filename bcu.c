@@ -52,6 +52,7 @@
 #include <math.h>
 #include <limits.h>
 #include <stdlib.h>
+#include <stdarg.h>
 
 #include "port.h"
 #include "bcu_parser.h"
@@ -1529,21 +1530,74 @@ print empty space until the name are filled
 if string length larger than n,
 printf string only up to n character
 */
-static void printfpadding(char* str, size_t n)
-{
-	if (strlen(str) <= n) {
-		printf("%s", str);
+struct output_buffer {
+	char *data;
+	size_t len;
+	size_t cap;
+};
 
-		for (size_t i = 0; i < (n - strlen(str)); i++)
-			printf(" ");
+static int output_buffer_printf(struct output_buffer *buf, const char *fmt, ...)
+{
+	va_list ap, copy;
+	int len;
+
+	va_start(ap, fmt);
+	va_copy(copy, ap);
+	len = vsnprintf(NULL, 0, fmt, copy);
+	va_end(copy);
+	if (len < 0) {
+		va_end(ap);
+		return -1;
 	}
-	else
-	{
-		char strcopy[MAX_NUMBER_OF_POWER * MAX_MAPPING_NAME_LENGTH];
-		strncpy(strcopy, str, n);
-		strcopy[n] = '\0';
-		printf("%s", strcopy);
+
+	if (buf->len + (size_t)len + 1 > buf->cap) {
+		size_t cap = buf->cap ? buf->cap : 256;
+		char *data;
+
+		while (cap < buf->len + (size_t)len + 1)
+			cap *= 2;
+		data = realloc(buf->data, cap);
+		if (data == NULL) {
+			va_end(ap);
+			return -1;
+		}
+		buf->data = data;
+		buf->cap = cap;
 	}
+
+	vsnprintf(buf->data + buf->len, buf->cap - buf->len, fmt, ap);
+	va_end(ap);
+	buf->len += (size_t)len;
+	return 0;
+}
+
+static void output_buffer_padding(struct output_buffer *buf, const char *str,
+				  size_t n)
+{
+	size_t len = strlen(str);
+
+	if (len <= n) {
+		output_buffer_printf(buf, "%s", str);
+		if (n > len)
+			output_buffer_printf(buf, "%*s", (int)(n - len), "");
+	} else {
+		output_buffer_printf(buf, "%.*s", (int)n, str);
+	}
+}
+
+static void output_buffer_flush(struct output_buffer *buf)
+{
+	if (buf->len)
+		fwrite(buf->data, 1, buf->len, stdout);
+	buf->len = 0;
+}
+
+static void output_buffer_free(struct output_buffer *buf)
+{
+	free(buf->data);
+	buf->data = NULL;
+	buf->len = 0;
+	buf->cap = 0;
 }
 
 static void handle_sigint(int sig)
@@ -1716,6 +1770,7 @@ static void monitor(struct options_setting* setting)
 	void* head = NULL;
 	void* end_point = NULL;
 	char (*pac193x_group_path)[MAX_PATH_LENGTH] = NULL;
+	struct output_buffer frame = {0};
 
 	double voltage = 0;
 	double current = 0;
@@ -2274,13 +2329,13 @@ GET_PATH2:
 		available_height = monitor_size(GET_ROW);
 		if (candisplay == 1)
 		{
-			printf("%s", g_vt_home); //move cursor to the 0,0
-			printf("%s", g_vt_clear_line);
+			output_buffer_printf(&frame, "%s", g_vt_home); //move cursor to the 0,0
+			output_buffer_printf(&frame, "%s", g_vt_clear_line);
 
 		}
 		if (setting->nodisplay == 0 && candisplay == 1)
 		{
-			printf("%s", g_vt_green); //set the word as green
+			output_buffer_printf(&frame, "%s", g_vt_green); //set the word as green
 
 			max_length = (get_max_power_name_length(board) <= 25) ? get_max_power_name_length(board) : 25;
 			max_length = (max_length < 8) ? 8 : max_length; //the word "location" has a minimum of 8 letters
@@ -2290,149 +2345,150 @@ GET_PATH2:
 
 			if (available_width - max_length < DISPLAY_WIDTH_MODE_1 || (available_width - max_length <= DISPLAY_WIDTH_MODE_5 && range_control == 2))
 			{
-				printf("%s", g_vt_clear);
-				printf("the command line window's width is too narrow\n");
-				printf("current width: %d\n", available_width);
+				output_buffer_printf(&frame, "%s", g_vt_clear);
+				output_buffer_printf(&frame, "the command line window's width is too narrow\n");
+				output_buffer_printf(&frame, "current width: %d\n", available_width);
 				if (range_control == 2)
-					printf("please set window's width to be at least 155 character wide\n");
+					output_buffer_printf(&frame, "please set window's width to be at least 155 character wide\n");
 				else
-					printf("please set window's width to be at least 85 character wide\n");
+				output_buffer_printf(&frame, "please set window's width to be at least 85 character wide\n");
+				output_buffer_flush(&frame);
 				msleep(1000);
 				continue;
 			}
 
-			printfpadding(" ", location_length);
+			output_buffer_padding(&frame, " ", location_length);
 			if (available_width - max_length > DISPLAY_WIDTH_MODE_4)
 			{
-				printf("%s", g_vt_green);
-				printf("%-25s", "|Voltage(V)");
-				printf("%s", g_vt_yellow);
-				printf("%s", "|Current(mA)/");
-				printf("%s", g_vt_back_enable);
-				printf("%s", "(uA)");
-				printf("%s", g_vt_back_default);
-				printf("%13s", " ");
-				printf("%s", g_vt_kcyn);
-				printf("%s", "|Power(mWatt)/");
-				printf("%s", g_vt_back_enable);
-				printf("%s", "(uWatt)");
-				printf("%s", g_vt_back_default);
-				printf("%9s", " ");
-				printf("%s", g_vt_red);
-				printf("%-s", "|Max Range Select(mA)");
-				printf("%s\n", g_vt_clear_line);
-				printf("%s", g_vt_default);
-				printfpadding("location", location_length);
-				printf("%s", g_vt_green);
-				printf("|%-5s %-5s %-5s %-5s", "now", "avg", "max", "min");
-				printf("%s", g_vt_yellow);
-				printf(" |%-6s %-6s %-7s %-6s", "now", setting->use_rms ? "rms" : "avg", "max", "min");
-				printf("%s", g_vt_kcyn);
-				printf(" |%-6s %-6s %-7s %-6s", "now", setting->use_rms ? "rms" : "avg", "max", "min");
-				printf("%s", g_vt_red);
-				printf("%-s", " |Range1     |Range2");
-				printf("%s\n", g_vt_clear_line);
-				printf("%s", g_vt_default);
+				output_buffer_printf(&frame, "%s", g_vt_green);
+				output_buffer_printf(&frame, "%-25s", "|Voltage(V)");
+				output_buffer_printf(&frame, "%s", g_vt_yellow);
+				output_buffer_printf(&frame, "%s", "|Current(mA)/");
+				output_buffer_printf(&frame, "%s", g_vt_back_enable);
+				output_buffer_printf(&frame, "%s", "(uA)");
+				output_buffer_printf(&frame, "%s", g_vt_back_default);
+				output_buffer_printf(&frame, "%13s", " ");
+				output_buffer_printf(&frame, "%s", g_vt_kcyn);
+				output_buffer_printf(&frame, "%s", "|Power(mWatt)/");
+				output_buffer_printf(&frame, "%s", g_vt_back_enable);
+				output_buffer_printf(&frame, "%s", "(uWatt)");
+				output_buffer_printf(&frame, "%s", g_vt_back_default);
+				output_buffer_printf(&frame, "%9s", " ");
+				output_buffer_printf(&frame, "%s", g_vt_red);
+				output_buffer_printf(&frame, "%-s", "|Max Range Select(mA)");
+				output_buffer_printf(&frame, "%s\n", g_vt_clear_line);
+				output_buffer_printf(&frame, "%s", g_vt_default);
+				output_buffer_padding(&frame, "location", location_length);
+				output_buffer_printf(&frame, "%s", g_vt_green);
+				output_buffer_printf(&frame, "|%-5s %-5s %-5s %-5s", "now", "avg", "max", "min");
+				output_buffer_printf(&frame, "%s", g_vt_yellow);
+				output_buffer_printf(&frame, " |%-6s %-6s %-7s %-6s", "now", setting->use_rms ? "rms" : "avg", "max", "min");
+				output_buffer_printf(&frame, "%s", g_vt_kcyn);
+				output_buffer_printf(&frame, " |%-6s %-6s %-7s %-6s", "now", setting->use_rms ? "rms" : "avg", "max", "min");
+				output_buffer_printf(&frame, "%s", g_vt_red);
+				output_buffer_printf(&frame, "%-s", " |Range1     |Range2");
+				output_buffer_printf(&frame, "%s\n", g_vt_clear_line);
+				output_buffer_printf(&frame, "%s", g_vt_default);
 			}
 			else if (available_width - max_length > DISPLAY_WIDTH_MODE_3)
 			{
-				printf("%s", g_vt_green);
-				printf("%-13s", "|Voltage(V)");
-				printf("%s", g_vt_yellow);
-				printf("%s", "|Current(mA)/");
-				printf("%s", g_vt_back_enable);
-				printf("%s", "(uA)");
-				printf("%s", g_vt_back_default);
-				printf("%13s", " ");
-				printf("%s", g_vt_kcyn);
-				printf("%s", "|Power(mWatt)/");
-				printf("%s", g_vt_back_enable);
-				printf("%s", "(uWatt)");
-				printf("%s", g_vt_back_default);
-				printf("%9s", " ");
-				printf("%s", g_vt_red);
-				printf("%-6s", "|Max Range Sel(mA)");
-				printf("%s\n", g_vt_clear_line);
-				printf("%s", g_vt_default);
-				printfpadding("location", location_length);
-				printf("%s", g_vt_green);
+				output_buffer_printf(&frame, "%s", g_vt_green);
+				output_buffer_printf(&frame, "%-13s", "|Voltage(V)");
+				output_buffer_printf(&frame, "%s", g_vt_yellow);
+				output_buffer_printf(&frame, "%s", "|Current(mA)/");
+				output_buffer_printf(&frame, "%s", g_vt_back_enable);
+				output_buffer_printf(&frame, "%s", "(uA)");
+				output_buffer_printf(&frame, "%s", g_vt_back_default);
+				output_buffer_printf(&frame, "%13s", " ");
+				output_buffer_printf(&frame, "%s", g_vt_kcyn);
+				output_buffer_printf(&frame, "%s", "|Power(mWatt)/");
+				output_buffer_printf(&frame, "%s", g_vt_back_enable);
+				output_buffer_printf(&frame, "%s", "(uWatt)");
+				output_buffer_printf(&frame, "%s", g_vt_back_default);
+				output_buffer_printf(&frame, "%9s", " ");
+				output_buffer_printf(&frame, "%s", g_vt_red);
+				output_buffer_printf(&frame, "%-6s", "|Max Range Sel(mA)");
+				output_buffer_printf(&frame, "%s\n", g_vt_clear_line);
+				output_buffer_printf(&frame, "%s", g_vt_default);
+				output_buffer_padding(&frame, "location", location_length);
+				output_buffer_printf(&frame, "%s", g_vt_green);
 
-				printf("|%-5s %-5s", "now", "avg");
-				printf("%s", g_vt_yellow);
-				printf(" |%-6s %-6s %-7s %-6s", "now", setting->use_rms ? "rms" : "avg", "max", "min");
-				printf("%s", g_vt_kcyn);
+				output_buffer_printf(&frame, "|%-5s %-5s", "now", "avg");
+				output_buffer_printf(&frame, "%s", g_vt_yellow);
+				output_buffer_printf(&frame, " |%-6s %-6s %-7s %-6s", "now", setting->use_rms ? "rms" : "avg", "max", "min");
+				output_buffer_printf(&frame, "%s", g_vt_kcyn);
 
-				printf(" |%-6s %-6s %-7s %-6s", "now", setting->use_rms ? "rms" : "avg", "max", "min");
-				printf("%s", g_vt_red);
-				printf("%-s", " |Range1     |Range2");
-				printf("%s\n", g_vt_clear_line);
-				printf("%s", g_vt_default);
+				output_buffer_printf(&frame, " |%-6s %-6s %-7s %-6s", "now", setting->use_rms ? "rms" : "avg", "max", "min");
+				output_buffer_printf(&frame, "%s", g_vt_red);
+				output_buffer_printf(&frame, "%-s", " |Range1     |Range2");
+				output_buffer_printf(&frame, "%s\n", g_vt_clear_line);
+				output_buffer_printf(&frame, "%s", g_vt_default);
 			}
 			else if (available_width - max_length > DISPLAY_WIDTH_MODE_2)
 			{
-				printf("%s", g_vt_green);
-				printf("%-11s", "|Voltage(V)");
-				printf("%s", g_vt_yellow);
-				printf("%s", "|Current(mA)/");
-				printf("%s", g_vt_back_enable);
-				printf("%s", "(uA)");
-				printf("%s", g_vt_back_default);
-				printf("%s", g_vt_kcyn);
-				printf("%s", "|Power(mWatt)/");
-				printf("%s", g_vt_back_enable);
-				printf("%s", "(uWatt)");
-				printf("%s", g_vt_back_default);
-				printf("%s", "         ");
-				printf("%s", g_vt_red);
-				printf("%-6s", "|Max Range Sel(mA)");
-				printf("%s\n", g_vt_clear_line);
-				printf("%s", g_vt_default);
-				printfpadding("location", location_length);
-				printf("%s", g_vt_green);
-				printf("|%-5s %-5s", "now", "avg");
-				printf("%s", g_vt_yellow);
-				printf(" |%-6s %-6s", "now", setting->use_rms ? "rms" : "avg");
-				printf("%s", g_vt_kcyn);
-				printf(" |%-6s %-6s %-7s %-6s", "now", setting->use_rms ? "rms" : "avg", "max", "min");
-				printf("%s", g_vt_red);
-				printf("%-s", " |Range1     |Range2");
-				printf("%s\n", g_vt_clear_line);
-				printf("%s", g_vt_default);
+				output_buffer_printf(&frame, "%s", g_vt_green);
+				output_buffer_printf(&frame, "%-11s", "|Voltage(V)");
+				output_buffer_printf(&frame, "%s", g_vt_yellow);
+				output_buffer_printf(&frame, "%s", "|Current(mA)/");
+				output_buffer_printf(&frame, "%s", g_vt_back_enable);
+				output_buffer_printf(&frame, "%s", "(uA)");
+				output_buffer_printf(&frame, "%s", g_vt_back_default);
+				output_buffer_printf(&frame, "%s", g_vt_kcyn);
+				output_buffer_printf(&frame, "%s", "|Power(mWatt)/");
+				output_buffer_printf(&frame, "%s", g_vt_back_enable);
+				output_buffer_printf(&frame, "%s", "(uWatt)");
+				output_buffer_printf(&frame, "%s", g_vt_back_default);
+				output_buffer_printf(&frame, "%s", "         ");
+				output_buffer_printf(&frame, "%s", g_vt_red);
+				output_buffer_printf(&frame, "%-6s", "|Max Range Sel(mA)");
+				output_buffer_printf(&frame, "%s\n", g_vt_clear_line);
+				output_buffer_printf(&frame, "%s", g_vt_default);
+				output_buffer_padding(&frame, "location", location_length);
+				output_buffer_printf(&frame, "%s", g_vt_green);
+				output_buffer_printf(&frame, "|%-5s %-5s", "now", "avg");
+				output_buffer_printf(&frame, "%s", g_vt_yellow);
+				output_buffer_printf(&frame, " |%-6s %-6s", "now", setting->use_rms ? "rms" : "avg");
+				output_buffer_printf(&frame, "%s", g_vt_kcyn);
+				output_buffer_printf(&frame, " |%-6s %-6s %-7s %-6s", "now", setting->use_rms ? "rms" : "avg", "max", "min");
+				output_buffer_printf(&frame, "%s", g_vt_red);
+				output_buffer_printf(&frame, "%-s", " |Range1     |Range2");
+				output_buffer_printf(&frame, "%s\n", g_vt_clear_line);
+				output_buffer_printf(&frame, "%s", g_vt_default);
 			}
 			else
 			{
-				printf("%s", g_vt_green);
+				output_buffer_printf(&frame, "%s", g_vt_green);
 
-				printf("%-13s", "|Voltage(V)");
-				printf("%s", g_vt_yellow);
+				output_buffer_printf(&frame, "%-13s", "|Voltage(V)");
+				output_buffer_printf(&frame, "%s", g_vt_yellow);
 
-				printf("%s", "|Current(mA)/");
-				printf("%s", g_vt_back_enable);
-				printf("%s", "(uA)");
-				printf("%s", g_vt_back_default);
-				printf("%s", g_vt_kcyn);
+				output_buffer_printf(&frame, "%s", "|Current(mA)/");
+				output_buffer_printf(&frame, "%s", g_vt_back_enable);
+				output_buffer_printf(&frame, "%s", "(uA)");
+				output_buffer_printf(&frame, "%s", g_vt_back_default);
+				output_buffer_printf(&frame, "%s", g_vt_kcyn);
 
-				printf("%s", "|Power(mW)/");
-				printf("%s", g_vt_back_enable);
-				printf("%s", "(uW)");
-				printf("%s", g_vt_back_default);
-				printf("%s", g_vt_red);
-				printf("%-6s", "|Max Range Sel(mA)");
-				printf("%s\n", g_vt_clear_line);
-				printf("%s", g_vt_default);
-				printfpadding("location", location_length);
-				printf("%s", g_vt_green);
-				printf("|%-5s %-5s", "now", "avg");
-				printf("%s", g_vt_yellow);
-				printf(" |%-6s %-6s", "now", setting->use_rms ? "rms" : "avg");
-				printf("%s", g_vt_kcyn);
-				printf(" |%-6s %-6s", "now", setting->use_rms ? "rms" : "avg");
-				printf("%s", g_vt_red);
-				printf("%-s", " |Range1     |Range2");
-				printf("%s\n", g_vt_clear_line);
-				printf("%s", g_vt_default);
+				output_buffer_printf(&frame, "%s", "|Power(mW)/");
+				output_buffer_printf(&frame, "%s", g_vt_back_enable);
+				output_buffer_printf(&frame, "%s", "(uW)");
+				output_buffer_printf(&frame, "%s", g_vt_back_default);
+				output_buffer_printf(&frame, "%s", g_vt_red);
+				output_buffer_printf(&frame, "%-6s", "|Max Range Sel(mA)");
+				output_buffer_printf(&frame, "%s\n", g_vt_clear_line);
+				output_buffer_printf(&frame, "%s", g_vt_default);
+				output_buffer_padding(&frame, "location", location_length);
+				output_buffer_printf(&frame, "%s", g_vt_green);
+				output_buffer_printf(&frame, "|%-5s %-5s", "now", "avg");
+				output_buffer_printf(&frame, "%s", g_vt_yellow);
+				output_buffer_printf(&frame, " |%-6s %-6s", "now", setting->use_rms ? "rms" : "avg");
+				output_buffer_printf(&frame, "%s", g_vt_kcyn);
+				output_buffer_printf(&frame, " |%-6s %-6s", "now", setting->use_rms ? "rms" : "avg");
+				output_buffer_printf(&frame, "%s", g_vt_red);
+				output_buffer_printf(&frame, "%-s", " |Range1     |Range2");
+				output_buffer_printf(&frame, "%s\n", g_vt_clear_line);
+				output_buffer_printf(&frame, "%s", g_vt_default);
 			}
-			printfpadding("---------------------------------------------------------------------------------------------------------------------------------------------------------", available_width);
+			output_buffer_padding(&frame, "---------------------------------------------------------------------------------------------------------------------------------------------------------", available_width);
 
 			for (int m = 1; m < n + 1; m++)
 			{
@@ -2442,101 +2498,101 @@ GET_PATH2:
 				if (pavg[k] == 0 && times > 5)
 					continue;
 
-				//printf("%-10s|",board->mappings[k].name);
-				printf("%s", g_vt_default);
+				//output_buffer_printf(&frame, "%-10s|",board->mappings[k].name);
+				output_buffer_printf(&frame, "%s", g_vt_default);
 				if (sr_level[k] > -1)
 				{
 					if (m < 27)
-						printf("%c ", 65 + m - 1);//print corresponding letters, start with A
+						output_buffer_printf(&frame, "%c ", 65 + m - 1);//print corresponding letters, start with A
 					else
-						printf("%c ", 97 + m - 27);//print corresponding letters, start with a
+						output_buffer_printf(&frame, "%c ", 97 + m - 27);//print corresponding letters, start with a
 				}
 				else
 				{
-					printf("  ");
+					output_buffer_printf(&frame, "  ");
 				}
 
 				if (range_level[k] == 0x01 || range_level[k] == 0x11)
-					printf("*");
-				printfpadding(board->mappings[k].name, max_length);
+					output_buffer_printf(&frame, "*");
+				output_buffer_padding(&frame, board->mappings[k].name, max_length);
 
-				printf("%s", g_vt_green);
+				output_buffer_printf(&frame, "%s", g_vt_green);
 				if (!(range_level[k] == 0x01 || range_level[k] == 0x11) && range_control)
-					printf(" ");
-				printf(" |");
+					output_buffer_printf(&frame, " ");
+				output_buffer_printf(&frame, " |");
 
-				printf("%s", g_vt_green);
-				printf("%-5.2f ", vnow[k]);
-				printf("%-5.2f ", vavg[k]);
+				output_buffer_printf(&frame, "%s", g_vt_green);
+				output_buffer_printf(&frame, "%-5.2f ", vnow[k]);
+				output_buffer_printf(&frame, "%-5.2f ", vavg[k]);
 				if (available_width - max_length > DISPLAY_WIDTH_MODE_4)
 				{
-					printf("%-5.2f ", vmax[k]);
-					printf("%-5.2f ", vmin[k]);
+					output_buffer_printf(&frame, "%-5.2f ", vmax[k]);
+					output_buffer_printf(&frame, "%-5.2f ", vmin[k]);
 				}
 
-				printf("%s", g_vt_yellow);
-				printf("|");
+				output_buffer_printf(&frame, "%s", g_vt_yellow);
+				output_buffer_printf(&frame, "|");
 
 				if(range_level[k] == 0x01 || range_level[k] == 0x11)
-					printf("%s", g_vt_back_enable);
-				printf("%s", g_vt_yellow);
+					output_buffer_printf(&frame, "%s", g_vt_back_enable);
+				output_buffer_printf(&frame, "%s", g_vt_yellow);
 
 				if (range_control != 2)
 				{
-					printf("%-6.2f ", cnow[k]);
-					printf("%-6.2f ", cavg[k]);
+					output_buffer_printf(&frame, "%-6.2f ", cnow[k]);
+					output_buffer_printf(&frame, "%-6.2f ", cavg[k]);
 					if (available_width - max_length > DISPLAY_WIDTH_MODE_3)
 					{
-						printf("%-7.2f ", cmax[k]);
-						printf("%-6.2f ", cmin[k]);
+						output_buffer_printf(&frame, "%-7.2f ", cmax[k]);
+						output_buffer_printf(&frame, "%-6.2f ", cmin[k]);
 					}
 				}
 				else
 				{
-					printf("%-9.2f ", cnow[k]);
-					printf("%-9.2f ", cavg[k]);
+					output_buffer_printf(&frame, "%-9.2f ", cnow[k]);
+					output_buffer_printf(&frame, "%-9.2f ", cavg[k]);
 					if (available_width - max_length > DISPLAY_WIDTH_MODE_3)
 					{
-						printf("%-9.2f ", cmax[k]);
-						printf("%-9.2f ", cmin[k]);
+						output_buffer_printf(&frame, "%-9.2f ", cmax[k]);
+						output_buffer_printf(&frame, "%-9.2f ", cmin[k]);
 					}
 				}
 
-				printf("%s", g_vt_kcyn);
-				printf("|");
+				output_buffer_printf(&frame, "%s", g_vt_kcyn);
+				output_buffer_printf(&frame, "|");
 
-				printf("%s", g_vt_kcyn);
+				output_buffer_printf(&frame, "%s", g_vt_kcyn);
 				if (range_control != 2)
 				{
-					printf("%-6.2f ", pnow[k]);
-					printf("%-6.2f ", pavg[k]);
+					output_buffer_printf(&frame, "%-6.2f ", pnow[k]);
+					output_buffer_printf(&frame, "%-6.2f ", pavg[k]);
 					if (available_width - max_length > DISPLAY_WIDTH_MODE_2)
 					{
-						printf("%-7.2f ", pmax[k]);
-						printf("%-6.2f ", pmin[k]);
+						output_buffer_printf(&frame, "%-7.2f ", pmax[k]);
+						output_buffer_printf(&frame, "%-6.2f ", pmin[k]);
 					}
 				}
 				else
 				{
-					printf("%-10.2f ", pnow[k]);
-					printf("%-10.2f ", pavg[k]);
+					output_buffer_printf(&frame, "%-10.2f ", pnow[k]);
+					output_buffer_printf(&frame, "%-10.2f ", pavg[k]);
 					if (available_width - max_length > DISPLAY_WIDTH_MODE_2)
 					{
-						printf("%-10.2f ", pmax[k]);
-						printf("%-10.2f ", pmin[k]);
+						output_buffer_printf(&frame, "%-10.2f ", pmax[k]);
+						output_buffer_printf(&frame, "%-10.2f ", pmin[k]);
 					}
 				}
 				if(range_level[k] == 0x01 || range_level[k] == 0x11)
-					printf("%s", g_vt_back_default);
+					output_buffer_printf(&frame, "%s", g_vt_back_default);
 
-				printf("%s", g_vt_red);
+				output_buffer_printf(&frame, "%s", g_vt_red);
 				if (sr_level[k] == -1)
 				{
-					printf("|[*]%-8.2f", cur_range[k]);
+					output_buffer_printf(&frame, "|[*]%-8.2f", cur_range[k]);
 				}
 				else
 				{
-					printf("|%s[%s]%-8.2f %s[%s]%-8.2f", sr_level[k] ? g_vt_red : g_vt_dark_red,
+					output_buffer_printf(&frame, "|%s[%s]%-8.2f %s[%s]%-8.2f", sr_level[k] ? g_vt_red : g_vt_dark_red,
 									     sr_level[k] ? "*" : " ",
 									     sr_level[k] ? cur_range[k] : unused_range[k],
 									     sr_level[k] ? g_vt_dark_red : g_vt_red,
@@ -2544,7 +2600,7 @@ GET_PATH2:
 									     sr_level[k] ? unused_range[k] : cur_range[k]);
 				}
 
-				printf("%s\n", g_vt_clear_line);
+				output_buffer_printf(&frame, "%s\n", g_vt_clear_line);
 
 				if (sr_level[k] != -1 && setting->autoranging) // auto switch the range
 				{
@@ -2571,7 +2627,7 @@ GET_PATH4:
 								strcpy(previous_path, sr_path);
 								if (end_point == NULL)
 								{
-									printf("monitor:failed to build device linkedlist\n");
+									output_buffer_printf(&frame, "monitor:failed to build device linkedlist\n");
 									goto err_out;
 								}
 								struct gpio_device *gd = end_point;
@@ -2602,95 +2658,96 @@ GET_PATH4:
 			if (num_of_groups > 0)
 			{
 				//display groups
-				printf("%s", g_vt_default);
-				// printf("\n\n");
-				printfpadding("---------------------------------------------------------------------------------------------------------------------------------------------------------", available_width);
-				printfpadding(" ", max_group_length + 1);
-				printf("%s", g_vt_kcyn);
-				printf("|Power(mWatt)");
-				printf("%s\n", g_vt_clear_line);
-				printf("%s", g_vt_default);
-				printfpadding("group", max_group_length);
-				printf("%s", g_vt_kcyn);
+				output_buffer_printf(&frame, "%s", g_vt_default);
+				// output_buffer_printf(&frame, "\n\n");
+				output_buffer_padding(&frame, "---------------------------------------------------------------------------------------------------------------------------------------------------------", available_width);
+				output_buffer_padding(&frame, " ", max_group_length + 1);
+				output_buffer_printf(&frame, "%s", g_vt_kcyn);
+				output_buffer_printf(&frame, "|Power(mWatt)");
+				output_buffer_printf(&frame, "%s\n", g_vt_clear_line);
+				output_buffer_printf(&frame, "%s", g_vt_default);
+				output_buffer_padding(&frame, "group", max_group_length);
+				output_buffer_printf(&frame, "%s", g_vt_kcyn);
 				if(range_control)
-					printf(" |%-9s %-9s %-9s %-9s", "now", setting->use_rms ? "rms" : "avg", "max", "min");
+					output_buffer_printf(&frame, " |%-9s %-9s %-9s %-9s", "now", setting->use_rms ? "rms" : "avg", "max", "min");
 				else
-					printf(" |%-6s %-6s %-6s %-6s", "now", setting->use_rms ? "rms" : "avg", "max", "min");
-				printf("%s", g_vt_default);
-				printf(" |Group members%s\n", g_vt_clear_line);
-				printf("%s", g_vt_default);
-				printfpadding("---------------------------------------------------------------------------------------------------------------------------------------------------------", available_width);
+					output_buffer_printf(&frame, " |%-6s %-6s %-6s %-6s", "now", setting->use_rms ? "rms" : "avg", "max", "min");
+				output_buffer_printf(&frame, "%s", g_vt_default);
+				output_buffer_printf(&frame, " |Group members%s\n", g_vt_clear_line);
+				output_buffer_printf(&frame, "%s", g_vt_default);
+				output_buffer_padding(&frame, "---------------------------------------------------------------------------------------------------------------------------------------------------------", available_width);
 			}
 			for (int k = 0; k < num_of_groups; k++)
 			{
-				printfpadding(groups[k].name, max_group_length);
-				printf("%s", g_vt_kcyn);
-				printf(" |");
+				output_buffer_padding(&frame, groups[k].name, max_group_length);
+				output_buffer_printf(&frame, "%s", g_vt_kcyn);
+				output_buffer_printf(&frame, " |");
 				if(range_control)
 				{
-					printf("%-9.4f ", groups[k].sum);
-					printf("%-9.4f ", groups[k].avg);
-					printf("%-9.4f ", groups[k].max);
-					printf("%-9.4f", groups[k].min);
+					output_buffer_printf(&frame, "%-9.4f ", groups[k].sum);
+					output_buffer_printf(&frame, "%-9.4f ", groups[k].avg);
+					output_buffer_printf(&frame, "%-9.4f ", groups[k].max);
+					output_buffer_printf(&frame, "%-9.4f", groups[k].min);
 				}
 				else
 				{
-					printf("%-6.2f ", groups[k].sum);
-					printf("%-6.2f ", groups[k].avg);
-					printf("%-6.2f ", groups[k].max);
-					printf("%-6.2f", groups[k].min);
+					output_buffer_printf(&frame, "%-6.2f ", groups[k].sum);
+					output_buffer_printf(&frame, "%-6.2f ", groups[k].avg);
+					output_buffer_printf(&frame, "%-6.2f ", groups[k].max);
+					output_buffer_printf(&frame, "%-6.2f", groups[k].min);
 				}
-				printf("%s", g_vt_default);
-				printf(" |");
-				// printf("  ");
+				output_buffer_printf(&frame, "%s", g_vt_default);
+				output_buffer_printf(&frame, " |");
+				// output_buffer_printf(&frame, "  ");
 				if(range_control)
 				{
 					if (strlen(groups[k].member_list) < (size_t)(monitor_size(GET_COLUMN) - max_group_length - 42))
-						printf("%s%s\n", groups[k].member_list, g_vt_clear_line);
+						output_buffer_printf(&frame, "%s%s\n", groups[k].member_list, g_vt_clear_line);
 					else
 					{
-						printfpadding(groups[k].member_list, monitor_size(GET_COLUMN) - max_group_length - 42 - 10);
-						printf("...%s\n", g_vt_clear_line);
+						output_buffer_padding(&frame, groups[k].member_list, monitor_size(GET_COLUMN) - max_group_length - 42 - 10);
+						output_buffer_printf(&frame, "...%s\n", g_vt_clear_line);
 					}
 				}
 				else
 				{
 					if (strlen(groups[k].member_list) < (size_t)(monitor_size(GET_COLUMN) - max_group_length - 30))
-						printf("%s%s\n", groups[k].member_list, g_vt_clear_line);
+						output_buffer_printf(&frame, "%s%s\n", groups[k].member_list, g_vt_clear_line);
 					else
 					{
-						printfpadding(groups[k].member_list, monitor_size(GET_COLUMN) - max_group_length - 30 - 10);
-						printf("...%s\n", g_vt_clear_line);
+						output_buffer_padding(&frame, groups[k].member_list, monitor_size(GET_COLUMN) - max_group_length - 30 - 10);
+						output_buffer_printf(&frame, "...%s\n", g_vt_clear_line);
 					}
 				}
 			}
 
-			//printf("width: %d \n",monitor_size(GET_COLUMN));
-			printf("%s\n", g_vt_clear_line);
-			printf("%s", g_vt_default);
+			//output_buffer_printf(&frame, "width: %d \n",monitor_size(GET_COLUMN));
+			output_buffer_printf(&frame, "%s\n", g_vt_clear_line);
+			output_buffer_printf(&frame, "%s", g_vt_default);
 			unsigned long now;
 			get_msecond(&now);
 			int cap_interval;
 			if (setting->temperature)
-				printf("SoC Temp: %.3f °C   ", degrees);
-			printf("Capture time:");
+				output_buffer_printf(&frame, "SoC Temp: %.3f °C   ", degrees);
+			output_buffer_printf(&frame, "Capture time:");
 			cap_interval = now - avgstart;
 			if (cap_interval > 10000)
-				printf("   %s:%.3fs      ", setting->use_rms ? "RMS" : "Avg", cap_interval / 1000.0);
+				output_buffer_printf(&frame, "   %s:%.3fs      ", setting->use_rms ? "RMS" : "Avg", cap_interval / 1000.0);
 			else
-				printf("   %s:%dms      ", setting->use_rms ? "RMS" : "Avg", cap_interval);
+				output_buffer_printf(&frame, "   %s:%dms      ", setting->use_rms ? "RMS" : "Avg", cap_interval);
 			cap_interval = now - maxminstart;
 			if (cap_interval > 10000)
-				printf("MinMax:%.3fs      ", cap_interval / 1000.0);
+				output_buffer_printf(&frame, "MinMax:%.3fs      ", cap_interval / 1000.0);
 			else
-				printf("MinMax:%dms      ", cap_interval);
+				output_buffer_printf(&frame, "MinMax:%dms      ", cap_interval);
 
 			if (available_width < 106)
-				printf("\n                ");
+				output_buffer_printf(&frame, "\n                ");
 
 			if (last_display != 0)
-				printf("Display freq: %.2fHz      Total sampling times: %ld%s\n", (1000.0 / interval), times, g_vt_clear_line);
+				output_buffer_printf(&frame, "Display freq: %.2fHz      Total sampling times: %ld%s\n", (1000.0 / interval), times, g_vt_clear_line);
 		}
+		output_buffer_flush(&frame);
 
 		if (candisplay == 1 && setting->dump == 1)
 		{
@@ -3004,6 +3061,7 @@ GET_PATH3:
 	printf("%s", g_vt_home);
 #endif
 	free(pac193x_group_path);
+	output_buffer_free(&frame);
 	return;
 
 err_out:
@@ -3011,6 +3069,7 @@ err_out:
 	if (fptr)
 		fclose(fptr);
 	free(pac193x_group_path);
+	output_buffer_free(&frame);
 }
 
 #if defined(linux) || defined(__APPLE__)
