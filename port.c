@@ -53,6 +53,7 @@ EEPROM_DATA epdata = { 0 };
 
 int ft_init(struct ftdi_info* ftdi)
 {
+	(void)ftdi;
 #ifdef _WIN32
 	HINSTANCE hGetProcIDDLL = LoadLibrary("ftd2xx.dll");
 
@@ -253,11 +254,9 @@ int ft_clear_buffer(struct ftdi_info* ftdi)
 	}
 	return 0;
 #else
-	int num1 = 0;
-	int num2 = 0;
-	num1 = ftdi_usb_purge_rx_buffer(ftdi->ftdi);
-	num2 = ftdi_usb_purge_tx_buffer(ftdi->ftdi);
-	if (num1 != 0 || num2 != 0)
+	int ret = 0;
+	ret = ftdi_tcioflush(ftdi->ftdi);
+	if (ret != 0)
 	{
 		printf("clear buffer failed!\n");
 	}
@@ -453,8 +452,6 @@ void ft_list_devices(char location_str[][MAX_LOCATION_ID_LENGTH], int *board_num
 	int ret, i;
 	struct ftdi_context* ftdi;
 	struct ftdi_device_list* devlist, * curdev;
-	char manufacturer[128], description[128];
-	int retval = 0;
 
 	if ((ftdi = ftdi_new()) == 0)
 	{
@@ -465,7 +462,6 @@ void ft_list_devices(char location_str[][MAX_LOCATION_ID_LENGTH], int *board_num
 	if ((ret = ftdi_usb_find_all(ftdi, &devlist, 0, 0)) < 0)
 	{
 		fprintf(stderr, "ftdi_usb_find_all failed: %d (%s)\n", ret, ftdi_get_error_string(ftdi));
-		retval = -1;
 		goto do_deinit;
 	}
 
@@ -475,16 +471,13 @@ void ft_list_devices(char location_str[][MAX_LOCATION_ID_LENGTH], int *board_num
 		*board_num = ret;
 
 	char location_id[MAX_NUMBER_OF_USB_DEVICES][MAX_LOCATION_ID_LENGTH];
-	struct libusb_device* dev_ptrs[MAX_NUMBER_OF_USB_DEVICES];
 	memset(location_id, 0, sizeof(location_id));
-	struct libusb_device_descriptor desc;
 	char serial[33];
 	char product[128];
 
 	i = 0;
 	for (curdev = devlist; curdev != NULL; i++)
 	{
-		dev_ptrs[i] = curdev->dev;
 		int max_layers = 8;
 		uint8_t port_number[8];
 		for (int j = 0; j < max_layers; j++)
@@ -502,7 +495,7 @@ void ft_list_devices(char location_str[][MAX_LOCATION_ID_LENGTH], int *board_num
 
 		for (int j = 0; j < number_of_usb_device; j++)
 		{
-			char numstr[3];
+			char numstr[4];
 			sprintf(numstr, "%d", port_number[j]);
 			strcat(location_id[i], numstr);
 			if ((j + 1) < number_of_usb_device)
@@ -547,7 +540,6 @@ void ft_list_devices(char location_str[][MAX_LOCATION_ID_LENGTH], int *board_num
 		*/
 		curdev = curdev->next;
 	}
-done:
 	ftdi_list_free(&devlist);
 do_deinit:
 	ftdi_free(ftdi);
@@ -722,15 +714,12 @@ int ft_open_channel_by_id(struct ftdi_info* fi, int channel, char* id)
 		return -1;
 	}
 	char location_id[MAX_NUMBER_OF_USB_DEVICES][MAX_LOCATION_ID_LENGTH];
-	struct libusb_device* dev_ptrs[MAX_NUMBER_OF_USB_DEVICES];
 	memset(location_id, 0, sizeof(location_id));
 
 	i = 0;
 	int found = 0;
 	for (curdev = devlist; curdev != NULL; i++)
 	{
-		dev_ptrs[i] = curdev->dev;
-		int max_layers = MAX_USB_LAYERS;
 		uint8_t port_number[MAX_USB_LAYERS];
 		int path_length = libusb_get_port_numbers(curdev->dev, port_number, sizeof(port_number));
 
@@ -754,8 +743,8 @@ int ft_open_channel_by_id(struct ftdi_info* fi, int channel, char* id)
 		{
 			// printf("found device specified\n");
 			found = 1;
-			int status = ftdi_set_interface(fi->ftdi, channel);
-			status = ftdi_usb_open_dev(fi->ftdi, curdev->dev);
+			ftdi_set_interface(fi->ftdi, channel);
+			ftdi_usb_open_dev(fi->ftdi, curdev->dev);
 			break;
 		}
 
@@ -832,7 +821,7 @@ int ft_write_eeprom(struct ftdi_info* ftdi, unsigned int startaddr, unsigned cha
 
 	ftdic->type = TYPE_4232H;
 
-	ftdi_eeprom_initdefaults(ftdic, NULL, NULL, sn_buf);//--------------------------------------------------
+	ftdi_eeprom_initdefaults(ftdic, NULL, NULL, (char *)sn_buf);//--------------------------------------------------
 	f = ftdi_erase_eeprom(ftdic);
 	if (ftdi_set_eeprom_value(ftdic, MAX_POWER, 100) < 0)
 	{
@@ -879,7 +868,7 @@ int ft_write_eeprom(struct ftdi_info* ftdi, unsigned int startaddr, unsigned cha
 			f, ftdi_get_error_string(ftdic));
 	}
 
-	if (ftdi_set_eeprom_user_data(ftdic, buffer, size) < 0)
+	if (ftdi_set_eeprom_user_data(ftdic, (const char *)buffer, size) < 0)
 	{
 		fprintf(stdout, "ftdi_get_eeprom_value: %d (%s)\n",
 			f, ftdi_get_error_string(ftdic));
@@ -967,7 +956,7 @@ int ft_read_eeprom(struct ftdi_info* ftdi, unsigned int startaddr, unsigned char
 		return -1;
 	}
 
-	ftdi_eeprom_get_strings(ftdic, NULL, 0, NULL, 0, sn_buf, 7);
+	ftdi_eeprom_get_strings(ftdic, NULL, 0, NULL, 0, (char *)sn_buf, 7);
 	if (sn_buf[0] == 0)
 	{
 		fprintf(stderr, "Invalid Serial Number\n");
