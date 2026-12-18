@@ -1789,26 +1789,6 @@ static void monitor(struct options_setting* setting)
 		pavg[i] = 0; pmax[i] = 0; pmin[i] = 99999;
 		data_size[i] = 0;
 	}
-#if 0
-	//initialize all available SR(sense resistor) switch logic level
-	for (int k = 0; k < index; k++)
-	{
-		strcpy(sr_name, "SR_");
-		strcat(sr_name, board->mappings[k].name);
-		if (get_path(sr_path, sr_name, board) != -1)
-		{
-			end_point = build_device_linkedlist_smart(&head, sr_path, head, NULL);
-			strcpy(previous_path, sr_path);
-			if (end_point == NULL) {
-				printf("monitor:failed to build device linkedlist\n");
-				return;
-			}
-			struct gpio_device* gd = end_point;
-			gd->gpio_write(gd, 0xFF);
-		}
-	}
-#endif
-
 	//power groups
 	struct group groups[MAX_NUMBER_OF_POWER];
 	groups_init(groups, MAX_NUMBER_OF_POWER);
