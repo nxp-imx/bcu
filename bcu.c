@@ -1288,6 +1288,7 @@ static int initialize(struct options_setting* setting, int isreset)
 		{
 			printf("set %s %s failed, error = 0x%x\n", name, output ? "high" : "low", status);
 			printf("%sboard initialization failed!%s\n", g_vt_red, g_vt_default);
+			free_device_linkedlist_backward(end_point);
 			return -1;
 		}
 		else
