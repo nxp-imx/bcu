@@ -170,7 +170,7 @@ static void test_chip_specification_lookup(void)
 	char spec[MAX_PATH_LENGTH];
 	char small[16];
 	char long_path[MAX_PATH_LENGTH + 8];
-	const char *path =
+	char path[] =
 		"/ft4232h_i2c{channel=1}/pca9548{channel=0;addr=0x70}"
 		"/pac1934{group=1;sensor=1;addr=0x10;rsense1=10;rsense2=20;}";
 
@@ -262,6 +262,57 @@ static void test_version_compare(void)
 	assert(compare_version("1.2", long_version) < 0);
 }
 
+static void test_board_table(void)
+{
+	char path[MAX_PATH_LENGTH];
+	struct board_info *board;
+	int count = get_board_numer();
+
+	assert(count == num_of_boards);
+	assert(count > 0);
+	for (int i = 0; i < count; i++)
+	{
+		board = get_board_by_id(i);
+		assert(board != NULL);
+		assert(board->name != NULL && board->name[0] != '\0');
+		assert(get_board(board->name) == board);
+		assert(board->mappings != NULL);
+		assert(board->boot_modes != NULL);
+		for (int j = 0; board->mappings[j].name != NULL; j++)
+		{
+			struct mapping *mapping = &board->mappings[j];
+
+			assert(mapping->name[0] != '\0');
+			assert(mapping->path != NULL && mapping->path[0] != '\0');
+			assert(mapping->type >= power && mapping->type < invalid_mapping);
+		}
+		for (int k = 0; k < i; k++)
+			assert(strcmp(board->name, board_list[k].name) != 0);
+		if (board->eeprom_data)
+		{
+			int found = 0;
+
+			for (int k = 0; ftdi_eeprom_field[k].definition != NULL; k++)
+			{
+				if (ftdi_eeprom_field[k].field == ftdi_eeprom_board_id &&
+				    ftdi_eeprom_field[k].code == board->eeprom_data->board_id)
+				{
+					found = 1;
+					break;
+				}
+			}
+			assert(found);
+		}
+	}
+	assert(get_board_by_id(count) == NULL);
+	board = get_board("imx8dxlevk");
+	assert(board != NULL);
+	assert(get_path(path, "boot_mode", board) >= 0);
+	assert(get_path(path, "missing_gpio", board) == -1);
+	assert(get_boot_mode_offset(0x38) == 3);
+	assert(get_boot_mode_offset(0x80) == 7);
+}
+
 int main(void)
 {
 	test_board_lookup();
@@ -272,6 +323,7 @@ int main(void)
 	test_custom_boot_config();
 	test_group_member_mapping_index();
 	test_version_compare();
+	test_board_table();
 	puts("All regression tests passed.");
 	return 0;
 }
