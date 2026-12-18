@@ -4301,8 +4301,6 @@ int main(int argc, char** argv)
 	    strcmp(cmd, "eeprom") &&
 	    strcmp(cmd, "lsbootmode") &&
 	    strcmp(cmd, "lsgpio") &&
-	    strcmp(cmd, "upgrade") &&
-	    strcmp(cmd, "uuu") &&
 	    strcmp(cmd, "lsftdi") &&
 	    strcmp(cmd, "lsboard") &&
 	    strcmp(cmd, "version") &&

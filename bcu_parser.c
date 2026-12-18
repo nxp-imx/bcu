@@ -386,8 +386,7 @@ int parse_board_id_options(int argc, char** argv, struct options_setting* settin
 		}
 	}
 
-	if (strcmp(argv[1], "upgrade") == 0 || strcmp(argv[1], "uuu") == 0 ||
-	    strcmp(argv[1], "lsftdi") == 0 || strcmp(argv[1], "lsboard") == 0 ||
+	if (strcmp(argv[1], "lsftdi") == 0 || strcmp(argv[1], "lsboard") == 0 ||
 	    strcmp(argv[1], "version") == 0 || strcmp(argv[1], "help") == 0)
 	{
 		return 0;
@@ -458,9 +457,7 @@ int read_boot_config_from_cli(struct options_setting* setting, char* config_from
 int parse_options(char* cmd, int argc, char** argv, struct options_setting* setting)
 {
 	struct board_info* board = NULL;
-	if (strcmp(cmd, "upgrade") &&
-	    strcmp(cmd, "uuu") &&
-	    strcmp(cmd, "lsftdi") &&
+	if (strcmp(cmd, "lsftdi") &&
 	    strcmp(cmd, "lsboard") &&
 	    strcmp(cmd, "version") &&
 	    strcmp(cmd, "help"))
