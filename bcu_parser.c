@@ -46,8 +46,6 @@
 
 extern struct name_and_init_func chip_list[];
 extern int num_of_chips;
-extern struct board_info board_list[];
-extern int num_of_boards;
 
 
 static const char *find_parameter(const char *specification, const char *name,

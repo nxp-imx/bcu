@@ -5,13 +5,14 @@
 import os
 from pathlib import Path
 import shlex
+import sys
 import subprocess
 import tempfile
 
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = [
-    "tests/test_bcu.c", "port.c", "chip.c", "board.c", "bcu_parser.c",
+    "tests/test_bcu.c", "port.c", "chip.c", "board.c", "board_data.c", "bcu_parser.c",
     "bcu_yaml.c", "bcu_ftdi_eeprom.c",
 ]
 
@@ -29,6 +30,13 @@ def main():
         (build / "version.h").write_text(
             '#define GIT_VERSION "bcu_1.1.0-test"\n', encoding="utf-8"
         )
+        subprocess.run(
+            [sys.executable, str(ROOT / "tools/gen_board_data.py"),
+             str(ROOT / "boards.yaml"), str(build / "boards_data.h")],
+            check=True,
+        )
+        if (build / "boards_data.h").read_bytes() != (ROOT / "boards_data.h").read_bytes():
+            raise SystemExit("boards_data.h is stale, regenerate it from boards.yaml")
         binary = build / "test_bcu"
         command = [*shlex.split(os.environ.get("CC", "cc"))]
         command += shlex.split(os.environ.get("CFLAGS", "-O1 -g"))

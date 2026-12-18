@@ -106,6 +106,10 @@ struct board_info {
 	struct gpio_state_on_exit* gpio_on_exit;
 };
 
+extern struct board_info *board_list;
+extern int num_of_boards;
+int load_board_data(void);
+
 /*find if there is the gpio_name on the board*/
 int have_gpio(char* gpio_name, struct board_info* board);
 struct board_info* get_board_by_id(int id);

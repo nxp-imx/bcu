@@ -404,6 +404,7 @@ static void test_rail_stats(void)
 
 int main(void)
 {
+	assert(load_board_data() == 0);
 	test_board_lookup();
 	test_option_string_bounds();
 	test_optional_board_eeprom();

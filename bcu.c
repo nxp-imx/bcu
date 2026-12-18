@@ -76,8 +76,6 @@
 #define DISPLAY_WIDTH_MODE_4	111
 #define DISPLAY_WIDTH_MODE_5	138
 
-extern int num_of_boards;
-extern struct board_info board_list[];
 
 int GV_MONITOR_TERMINATED = 0;
 static int enable_exit_handler = 0;
@@ -3876,6 +3874,9 @@ int main(int argc, char** argv)
 {
 	setbuf(stdin, NULL);
 	setbuf(stdout, NULL);
+
+	if (load_board_data() != 0)
+		return EXIT_FAILURE;
 
 	print_version();
 
