@@ -1900,14 +1900,7 @@ static void monitor(struct options_setting* setting)
 
 	int num_of_groups = parse_groups(groups, board);
 	if (num_of_groups == -1)
-	{
-		free_device_linkedlist_backward(end_point);
-		if (setting->dump == 1)
-		{
-			fclose(fptr);
-		}
-		return;
-	}
+		goto err_out;
 
 	if (setting->dump == 1)
 	{
@@ -1933,11 +1926,7 @@ static void monitor(struct options_setting* setting)
 
 			if (end_point == NULL) {
 				printf("monitor:failed to build device linkedlist\n");
-				if (setting->dump == 1)
-				{
-					fclose(fptr);
-				}
-				return;
+				goto err_out;
 			}
 			struct power_device* pd = end_point;
 
@@ -1962,11 +1951,7 @@ static void monitor(struct options_setting* setting)
 
 					if (end_point == NULL) {
 						printf("monitor:failed to build device linkedlist\n");
-						if (setting->dump == 1)
-						{
-							fclose(fptr);
-						}
-						return;
+						goto err_out;
 					}
 					struct gpio_device* gd = end_point;
 					if ((board->mappings[a].initinfo & 0x3) == 0)
@@ -1998,11 +1983,7 @@ GET_PATH1:
 
 					if (end_point == NULL) {
 						printf("monitor:failed to build device linkedlist\n");
-						if (setting->dump == 1)
-						{
-							fclose(fptr);
-						}
-						return;
+						goto err_out;
 					}
 					struct gpio_device* gd = end_point;
 					unsigned char data;
@@ -2057,11 +2038,7 @@ GET_PATH1:
 
 		if (end_point == NULL) {
 			printf("monitor:failed to build device linkedlist\n");
-			if (setting->dump == 1)
-			{
-				fclose(fptr);
-			}
-			return;
+			goto err_out;
 		}
 		struct power_device* pd = end_point;
 
@@ -2114,11 +2091,7 @@ GET_PATH1:
 
 			if (end_point == NULL) {
 				printf("monitor:failed to build device linkedlist\n");
-				if (setting->dump == 1)
-				{
-					fclose(fptr);
-				}
-				return;
+				goto err_out;
 			}
 			struct power_device* pd = end_point;
 
@@ -2143,11 +2116,7 @@ GET_PATH1:
 
 			if (end_point == NULL) {
 				printf("monitor:failed to build device linkedlist\n");
-				if (setting->dump == 1)
-				{
-					fclose(fptr);
-				}
-				return;
+				goto err_out;
 			}
 			struct power_device* pd = end_point;
 
@@ -2174,7 +2143,7 @@ GET_PATH1:
 			if (b == 50)
 			{
 				printf("PAC1934 cannot access!\n");
-				return;
+				goto err_out;
 			}
 			else if(cannotacc == 1)
 				break;
@@ -2200,11 +2169,7 @@ GET_PATH2:
 
 						if (end_point == NULL) {
 							printf("monitor:failed to build device linkedlist\n");
-							if (setting->dump == 1)
-							{
-								fclose(fptr);
-							}
-							return;
+							goto err_out;
 						}
 						struct gpio_device* gd = end_point;
 						unsigned char data;
@@ -2234,11 +2199,7 @@ GET_PATH2:
 
 				if (end_point == NULL) {
 					printf("monitor:failed to build device linkedlist\n");
-					if (setting->dump == 1)
-					{
-						fclose(fptr);
-					}
-					return;
+					goto err_out;
 				}
 				struct power_device* pd = end_point;
 
@@ -2701,7 +2662,7 @@ GET_PATH2:
 						{
 							strcpy(sr_name, "SR_");
 							if (board->mappings[k].name == NULL)
-								return;
+								goto err_out;
 							strcat(sr_name, board->mappings[k].name);
 GET_PATH4:
 							if (get_path(sr_path, sr_name, board) != -1)
@@ -2711,7 +2672,7 @@ GET_PATH4:
 								if (end_point == NULL)
 								{
 									printf("monitor:failed to build device linkedlist\n");
-									return;
+									goto err_out;
 								}
 								struct gpio_device *gd = end_point;
 								unsigned char data;
@@ -3033,7 +2994,7 @@ GET_PATH4:
 			{
 				strcpy(sr_name, "SR_");
 				if (board->mappings[sr_index].name == NULL)
-					return;
+					goto err_out;
 				strcat(sr_name, board->mappings[sr_index].name);
 GET_PATH3:
 				if (get_path(sr_path, sr_name, board) != -1)
@@ -3042,7 +3003,7 @@ GET_PATH3:
 					strcpy(previous_path, sr_path);
 					if (end_point == NULL) {
 						printf("monitor:failed to build device linkedlist\n");
-						return;
+						goto err_out;
 					}
 					struct gpio_device* gd = end_point;
 					unsigned char data;
@@ -3144,6 +3105,11 @@ GET_PATH3:
 	printf("%s", g_vt_home);
 #endif
 	return;
+
+err_out:
+	free_device_linkedlist_backward(end_point);
+	if (fptr)
+		fclose(fptr);
 }
 
 #if defined(linux) || defined(__APPLE__)
@@ -3399,14 +3365,7 @@ retry:
 
 	int num_of_groups = parse_groups(groups, board);
 	if (num_of_groups == -1)
-	{
-		free_device_linkedlist_backward(end_point);
-		if (setting->dump == 1)
-		{
-			fclose(fptr);
-		}
-		return -1;
-	}
+		goto err_out;
 
 	if (setting->dump == 1)
 	{
@@ -3430,11 +3389,7 @@ retry:
 
 			if (end_point == NULL) {
 				printf("monitor:failed to build device linkedlist\n");
-				if (setting->dump == 1)
-				{
-					fclose(fptr);
-				}
-				return -1;
+				goto err_out;
 			}
 			struct power_device* pd = end_point;
 
@@ -3459,11 +3414,7 @@ retry:
 
 					if (end_point == NULL) {
 						printf("monitor:failed to build device linkedlist\n");
-						if (setting->dump == 1)
-						{
-							fclose(fptr);
-						}
-						return -1;
+						goto err_out;
 					}
 					struct gpio_device* gd = end_point;
 					if ((board->mappings[a].initinfo & 0x3) == 0)
@@ -3494,11 +3445,7 @@ retry:
 
 					if (end_point == NULL) {
 						printf("monitor:failed to build device linkedlist\n");
-						if (setting->dump == 1)
-						{
-							fclose(fptr);
-						}
-						return -1;
+						goto err_out;
 					}
 					struct gpio_device* gd = end_point;
 					unsigned char data;
@@ -3532,11 +3479,7 @@ retry:
 
 		if (end_point == NULL) {
 			printf("monitor:failed to build device linkedlist\n");
-			if (setting->dump == 1)
-			{
-				fclose(fptr);
-			}
-			return -1;
+			goto err_out;
 		}
 		struct power_device* pd = end_point;
 
@@ -3569,11 +3512,7 @@ retry:
 
 			if (end_point == NULL) {
 				printf("monitor:failed to build device linkedlist\n");
-				if (setting->dump == 1)
-				{
-					fclose(fptr);
-				}
-				return -1;
+				goto err_out;
 			}
 			struct power_device* pd = end_point;
 
@@ -3598,11 +3537,7 @@ retry:
 
 			if (end_point == NULL) {
 				printf("monitor:failed to build device linkedlist\n");
-				if (setting->dump == 1)
-				{
-					fclose(fptr);
-				}
-				return -1;
+				goto err_out;
 			}
 			struct power_device* pd = end_point;
 
@@ -3629,7 +3564,7 @@ retry:
 			if (b == 50)
 			{
 				printf("PAC1934 cannot access!\n");
-				return -1;
+				goto err_out;
 			}
 			else if(cannotacc == 1)
 				break;
@@ -3654,11 +3589,7 @@ retry:
 
 						if (end_point == NULL) {
 							printf("monitor:failed to build device linkedlist\n");
-							if (setting->dump == 1)
-							{
-								fclose(fptr);
-							}
-							return -1;
+							goto err_out;
 						}
 						struct gpio_device* gd = end_point;
 						unsigned char data;
@@ -3680,11 +3611,7 @@ retry:
 
 				if (end_point == NULL) {
 					printf("monitor:failed to build device linkedlist\n");
-					if (setting->dump == 1)
-					{
-						fclose(fptr);
-					}
-					return -1;
+					goto err_out;
 				}
 				struct power_device* pd = end_point;
 				
@@ -3976,6 +3903,12 @@ retry:
 	}
 #endif
 	return 0;
+
+err_out:
+	free_device_linkedlist_backward(end_point);
+	if (fptr)
+		fclose(fptr);
+	return -1;
 }
 
 int check_board_eeprom(struct board_info* board, int retmode)
