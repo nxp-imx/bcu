@@ -83,8 +83,6 @@ struct options_setting {
 	char* eeprom_ftdi_sn;
 	unsigned char eeprom_board_rev[3];
 	unsigned char eeprom_soc_rev[3];
-	int download_doc;
-	int download_pre_release;
 	int init;
 	float ptc_temp;
 	int ptc_onoff;

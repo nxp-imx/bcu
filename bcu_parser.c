@@ -321,8 +321,6 @@ void set_options_default(struct options_setting* setting)
 	setting->use_no_skip = 1;	
 	setting->dump_statistics = 0;
 	setting->eeprom_function = 0;
-	setting->download_doc = 0;
-	setting->download_pre_release = 0;
 	setting->ptc_temp = -100;
 	setting->ptc_onoff = -1;
 	setting->ptc_sensor = -1;
@@ -677,14 +675,6 @@ int parse_options(char* cmd, int argc, char** argv, struct options_setting* sett
 				return -1;
 			}
 			printf("eeprom user soc revision will be set to %s\n", setting->eeprom_soc_rev);
-		}
-		else if (strcmp(argv[i], "-doc") == 0)
-		{
-			setting->download_doc = 1;
-		}
-		else if (strcmp(argv[i], "-pre") == 0)
-		{
-			setting->download_pre_release = 1;
 		}
 		else if (strcmp(argv[i], "-restore") == 0)
 		{
