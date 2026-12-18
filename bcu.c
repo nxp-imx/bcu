@@ -287,7 +287,6 @@ static int lsbootmode(struct options_setting* setting, int show_id)
 
 struct gpio_device* get_gpio(char* gpio_name, struct board_info* board)
 {
-	int i = 0;
 	char path[MAX_PATH_LENGTH];
 	void* head = NULL;
 	void* end_point;
@@ -383,7 +382,6 @@ static void ptc_set_target_temperature(struct options_setting *setting)
 	void *head = NULL;
 	void *end_point;
 	char path[MAX_PATH_LENGTH];
-	int status = -1;
 	if (strlen(setting->path) == 0)
 	{
 		if (get_path(path, "ptc", board) == -1)
@@ -460,7 +458,6 @@ static void ptc_set_current_temperature(struct options_setting *setting)
 	void *head = NULL;
 	void *end_point;
 	char path[MAX_PATH_LENGTH];
-	int status = -1;
 	if (strlen(setting->path) == 0)
 	{
 		if (get_path(path, "ptc", board) == -1)
@@ -481,7 +478,6 @@ static void ptc_set_current_temperature(struct options_setting *setting)
 	}
 	struct ptc_device *ptc = end_point;
 	unsigned char data_buffer[2] = {0};
-	float degree = 0;
 	unsigned short temperature = setting->ptc_temp * 100;
 	////////////////////////////////////////////////
 	data_buffer[1] = (char)(temperature >> 8);
@@ -499,7 +495,6 @@ static void ptc_get_temperature(struct options_setting *setting) //
 	void *head = NULL;
 	void *end_point;
 	char path[MAX_PATH_LENGTH];
-	int status = -1;
 	if (strlen(setting->path) == 0)
 	{
 		if (get_path(path, "ptc", board) == -1)
@@ -534,7 +529,6 @@ static void ptc_get_is_stable(struct options_setting *setting) //
 	void *head = NULL;
 	void *end_point;
 	char path[MAX_PATH_LENGTH];
-	int status = -1;
 	if (strlen(setting->path) == 0)
 	{
 		if (get_path(path, "ptc", board) == -1)
@@ -576,7 +570,6 @@ static void ptc_get_is_enable(struct options_setting *setting) //
 	void *head = NULL;
 	void *end_point;
 	char path[MAX_PATH_LENGTH];
-	int status = -1;
 	if (strlen(setting->path) == 0)
 	{
 		if (get_path(path, "ptc", board) == -1)
@@ -618,7 +611,6 @@ static void get_temp(struct options_setting* setting)//
 	void* head = NULL;
 	void* end_point;
 	char path[MAX_PATH_LENGTH];
-	int status = -1;
 
 	if (strlen(setting->path) == 0)
 	{
@@ -771,7 +763,7 @@ static void set_boot_config(struct options_setting* setting)
 	struct gpio_device* gpio = NULL;
 	int status = -1;
 
-	for (int config_num = 0; config_num < board->boot_cfg_byte_num; config_num++)
+	for (int config_num = 0; config_num < (int)board->boot_cfg_byte_num; config_num++)
 	{
 		if (setting->boot_config_hex[config_num] == -1)
 		{
@@ -865,7 +857,6 @@ static void set_eeprom_boot_mode(struct options_setting* setting)
 		i++;
 	}
 
-	unsigned char found = 0;
 	unsigned char* data_buffer;
 	unsigned int eeprom_start_address;
 	int data_buffer_size;
@@ -960,7 +951,7 @@ static void get_boot_config(struct options_setting* setting, unsigned char boot_
 	unsigned char read_buf;
 	int read_boot_config_hex[MAX_BOOT_CONFIG_BYTE] = { 0 };
 
-	for (int config_num = 0; config_num < board->boot_cfg_byte_num; config_num++)
+	for (int config_num = 0; config_num < (int)board->boot_cfg_byte_num; config_num++)
 	{
 		char cfg_str[10] = "boot_cfg";
 		char num_str[2] = "0";
@@ -998,7 +989,7 @@ static void get_boot_config(struct options_setting* setting, unsigned char boot_
 			g_vt_red, bootmodestr, g_vt_default);
 		printf("boot_mode_hex: %s0x%x%s, ",
 			g_vt_red, boot_modehex, g_vt_default);
-		for (int i = 0; i < board->boot_cfg_byte_num; i++)
+		for (int i = 0; i < (int)board->boot_cfg_byte_num; i++)
 			printf("boot_config_%d_hex: %s0x%x%s\n", i,
 				g_vt_red, read_boot_config_hex[i], g_vt_default);
 	}
@@ -1015,9 +1006,6 @@ static void get_boot_mode(struct options_setting* setting)
 		void* head = NULL;
 		struct eeprom_device* end_point;
 		char path[MAX_PATH_LENGTH] = "";
-		unsigned char data_buff[20];
-		int status = -1;
-		unsigned char buff = 0;
 		unsigned char found = 0;
 		unsigned char* data_buffer;
 		char* boot_mode;
@@ -1362,7 +1350,7 @@ GET_GPIO:
 		a++;
 	}
 
-	printf("resetting in: %.2fs\n", (setting->hold ? setting->hold : board->reset_time_ms) / 1000.0);
+	printf("resetting in: %.2fs\n", (setting->hold ? (double)setting->hold : (double)board->reset_time_ms) / 1000.0);
 
 	gpio = get_gpio("reset", board);
 	mask = board->mappings[get_gpio_id("reset", board)].initinfo & 0xF;
@@ -1598,6 +1586,7 @@ static void printfpadding(char* str, size_t n)
 
 static void handle_sigint(int sig)
 {
+	(void)sig;
 	printf("\nterminating monitor command\n");
 	GV_MONITOR_TERMINATED = 1;
 }
@@ -1669,7 +1658,7 @@ static int eeprom(struct options_setting* setting)
 				bcu_ftdi_eeprom_print(eeprom);
 				break;
 			case PARSER_EEPROM_UPDATE_FTDI_SN:
-				bcu_ftdi_eeprom_update_ftdi_sn(eeprom, setting->eeprom_ftdi_sn);
+				bcu_ftdi_eeprom_update_ftdi_sn(eeprom, (unsigned char *)setting->eeprom_ftdi_sn);
 				bcu_ftdi_eeprom_print(eeprom);
 				break;
 			case PARSER_EEPROM_ERASE:
@@ -1878,7 +1867,6 @@ static void monitor(struct options_setting* setting)
 		pavg[i] = 0; pmax[i] = 0; pmin[i] = 99999;
 		data_size[i] = 0;
 	}
-	int previous_width = monitor_size(GET_COLUMN);
 #if 0
 	//initialize all available SR(sense resistor) switch logic level
 	for (int k = 0; k < index; k++)
@@ -3197,14 +3185,11 @@ static int server_monitor(struct options_setting* setting)
 	double voltage = 0;
 	double current = 0;
 	double power = 0;
-	char ch = ' ';
 	char sr_path[MAX_PATH_LENGTH];
 
 	char sr_name[100];
-	unsigned long start, avgstart, maxminstart;
+	unsigned long start;
 	get_msecond(&start);
-	avgstart = start;
-	maxminstart = start;
 	unsigned long times = 1;
 	FILE* fptr = NULL;
 	int reset_flag = 0;
@@ -3379,7 +3364,7 @@ retry:
 	//ideally I should be able to use n as the size of array, but Visual studio does not allow variable length array declaration...
 	// so MAX_NUMBER_OF_MAPPING maximum variables for now...I could use dynamic memory allocation instead, but then I will have to free it one by one in the end..
 	double vnow[MAX_NUMBER_OF_MAPPING]; double vavg[MAX_NUMBER_OF_MAPPING]; double vmax[MAX_NUMBER_OF_MAPPING]; double vmin[MAX_NUMBER_OF_MAPPING];
-	double cnow[MAX_NUMBER_OF_MAPPING]; double cavg[MAX_NUMBER_OF_MAPPING]; double cmax[MAX_NUMBER_OF_MAPPING]; double cmin[MAX_NUMBER_OF_MAPPING];
+	double cavg[MAX_NUMBER_OF_MAPPING]; double cmax[MAX_NUMBER_OF_MAPPING]; double cmin[MAX_NUMBER_OF_MAPPING];
 	double pnow[MAX_NUMBER_OF_MAPPING]; double pavg[MAX_NUMBER_OF_MAPPING]; double pmax[MAX_NUMBER_OF_MAPPING]; double pmin[MAX_NUMBER_OF_MAPPING];
 	double data_size[MAX_NUMBER_OF_MAPPING];
 	double pavg_server_data_size[MAX_NUMBER_OF_MAPPING];
@@ -3388,8 +3373,6 @@ retry:
 	int sr_level[MAX_NUMBER_OF_MAPPING];
 	int range_control = 0;
 	int range_level[MAX_NUMBER_OF_MAPPING] = {0};
-	double cur_range[MAX_NUMBER_OF_MAPPING];
-	double unused_range[MAX_NUMBER_OF_MAPPING];
 	double pavg_server[MAX_NUMBER_OF_MAPPING];
 
 
@@ -3403,8 +3386,6 @@ retry:
 		data_size[i] = 0;
 		pavg_server_data_size[i] = 0;
 	}
-	int previous_width = monitor_size(GET_COLUMN);
-
 	//power groups
 	struct group groups[MAX_NUMBER_OF_POWER];
 	groups_init(groups, MAX_NUMBER_OF_POWER);
@@ -3564,21 +3545,8 @@ retry:
 	}
 
 #if 1
-	unsigned long last_display = 0, now_display;
 	while (!GV_MONITOR_TERMINATED)
 	{
-		get_msecond(&now_display);
-		int candisplay = 0, interval;
-		interval = now_display - last_display;
-		if (interval > setting->refreshms || last_display == 0)
-		{
-			candisplay = 1;
-			last_display = now_display;
-		}
-		else
-		{
-			candisplay = 0;
-		}
 		//first refresh all pac1934's
 		pac_group_count = pac_group_num;
 		for(a = 0; a < MAX_NUMBER_OF_POWER; a++)
@@ -3745,14 +3713,11 @@ retry:
 						range_level[i] = (char)(0 | range_level[i] << 4);  //mA
 				}
 
-				cur_range[i] = 100000.0 / pd->power_get_cur_res(pd);
-				unused_range[i] = 100000.0 / pd->power_get_unused_res(pd);
 				// cur_range[i] = pac_data[pd->power_get_group(pd) - 1].vsense[pd->power_get_sensor(pd) - 1];
 
 				// printf("current %f\n", current);
 				double power = current * voltage;
 				vnow[i] = voltage;
-				cnow[i] = current;
 				pnow[i] = power;
 				pavg_server[i] = (pavg_server_data_size[i] * pavg_server[i] + power) / ((double)(pavg_server_data_size[i] + 1));
 				if (range_level[i] == 0x0 || range_level[i] == 0x11)
