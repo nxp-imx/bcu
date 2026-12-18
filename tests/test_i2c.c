@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: BSD-3-Clause
+#include <assert.h>
+
+/* Stub the FTDI transport used by the transaction driver. */
+#define ft_write test_i2c_ft_write
+#define ft_read test_i2c_ft_read
+#define ft_clear_buffer test_i2c_ft_clear_buffer
+#include "../chip.c"
+#undef ft_write
+#undef ft_read
+#undef ft_clear_buffer
+
+enum { PAC_ADDR = 0x10, PIN_DIRECTIONS = 0xa0, PIN_VALUES = 0x80, RETRIED = -1 };
+static const unsigned char sample[] = {
+	0x10, 0x01, 0x20, 0x02, 0x30, 0x03, 0x40, 0x04, /* VBUS   */
+	0x20, 0x05, 0x40, 0x0a, 0x60, 0x0f, 0x80, 0x14, /* VSENSE */
+};
+static struct ftdi_info mock_ftdi;
+static struct {
+	unsigned char commands[1024], reply[3 + sizeof(sample) + 1];
+	int command_len, reply_len, consumed;
+	int writes, reads, purges;
+	int read_limit, empty_read, short_write;
+} mock;
+
+int test_i2c_ft_write(struct ftdi_info *ftdi, unsigned char *data, int size)
+{
+	assert(ftdi == &mock_ftdi && size > 0 && size <= (int)sizeof(mock.commands));
+	mock.writes++;
+	mock.command_len = size;
+	memcpy(mock.commands, data, size);
+	return size - mock.short_write;
+}
+
+int test_i2c_ft_read(struct ftdi_info *ftdi, unsigned char *data, int size)
+{
+	int count = mock.reply_len - mock.consumed;
+
+	mock.reads++;
+	assert(ftdi == &mock_ftdi && mock.writes == 1 && mock.reads <= 32 && size > 0);
+	if (mock.reads == mock.empty_read)
+		return 0;
+	if (count > size)
+		count = size;
+	if (mock.read_limit && count > mock.read_limit)
+		count = mock.read_limit;
+	memcpy(data, mock.reply + mock.consumed, count);
+	mock.consumed += count;
+	return count;
+}
+
+int test_i2c_ft_clear_buffer(struct ftdi_info *ftdi)
+{
+	assert(ftdi == &mock_ftdi);
+	mock.purges++;
+	mock.reply_len = mock.consumed;
+	return 0;
+}
+
+static void prepare_io(int acks, int has_data)
+{
+	memset(&mock, 0, sizeof(mock));
+	memset(mock.reply, 0x80, acks); /* Only the low bit carries slave ACK/NACK. */
+	if (has_data)
+		memcpy(mock.reply + acks, sample, sizeof(sample));
+	mock.reply_len = acks + (has_data ? sizeof(sample) : 0) + 1;
+	mock.reply[mock.reply_len - 1] = 0xa5; /* Post-STOP pin sample, not an ACK. */
+}
+
+static void expect_io(int reads, int purges)
+{
+	assert(mock.writes == 1 && mock.purges == purges);
+	assert(reads == RETRIED ? mock.reads > 1 : mock.reads == reads);
+	assert(mock.consumed == mock.reply_len);
+}
+
+static void expect_byte(int *pos, unsigned char value)
+{
+	assert(*pos < mock.command_len && mock.commands[*pos] == value);
+	++*pos;
+}
+
+static void expect_pins(int *pos, int value, int direction)
+{
+	/* Check the bus state and extra GPIO masks without fixing hold lengths. */
+	value |= PIN_VALUES;
+	do {
+		expect_byte(pos, MPSSE_CMD_SET_DATA_BITS_LOWBYTE);
+		expect_byte(pos, value);
+		expect_byte(pos, direction | PIN_DIRECTIONS);
+	} while (*pos + 1 < mock.command_len && mock.commands[*pos] == MPSSE_CMD_SET_DATA_BITS_LOWBYTE &&
+		 mock.commands[*pos + 1] == value);
+}
+
+static void expect_start(int *pos)
+{
+	expect_pins(pos, VALUE_SCLHIGH_SDAHIGH, DIRECTION_SCLOUT_SDAOUT);
+	expect_pins(pos, VALUE_SCLHIGH_SDALOW, DIRECTION_SCLOUT_SDAOUT);
+}
+
+static void expect_write_byte(int *pos, unsigned char data)
+{
+	expect_pins(pos, VALUE_SCLLOW_SDALOW, DIRECTION_SCLOUT_SDAOUT);
+	expect_byte(pos, MPSSE_CMD_DATA_OUT_BITS_NEG_EDGE);
+	expect_byte(pos, DATA_SIZE_8BITS);
+	expect_byte(pos, data);
+	expect_pins(pos, VALUE_SCLLOW_SDALOW, DIRECTION_SCLOUT_SDAIN);
+	expect_byte(pos, MPSSE_CMD_DATA_IN_BITS_POS_EDGE);
+	expect_byte(pos, DATA_SIZE_1BIT);
+	expect_pins(pos, VALUE_SCLLOW_SDAHIGH, DIRECTION_SCLOUT_SDAOUT);
+}
+
+static void expect_frame(int addr, unsigned char reg, int read_len, int reads)
+{
+	int pos = 0;
+
+	expect_start(&pos);
+	expect_write_byte(&pos, addr << 1);
+	expect_write_byte(&pos, reg);
+	if (read_len) {
+		expect_start(&pos);
+		expect_write_byte(&pos, (addr << 1) | 1);
+		for (int i = 0; i < read_len; i++) {
+			expect_pins(&pos, VALUE_SCLLOW_SDALOW, DIRECTION_SCLOUT_SDAIN);
+			expect_byte(&pos, MPSSE_CMD_DATA_IN_BITS_POS_EDGE);
+			expect_byte(&pos, DATA_SIZE_8BITS);
+			expect_pins(&pos, VALUE_SCLLOW_SDALOW, DIRECTION_SCLOUT_SDAOUT);
+			expect_byte(&pos, MPSSE_CMD_DATA_OUT_BITS_NEG_EDGE);
+			expect_byte(&pos, DATA_SIZE_1BIT);
+			assert(pos < mock.command_len);
+			assert((mock.commands[pos] >> 7) == (i == read_len - 1));
+			pos++;
+		}
+	}
+	expect_pins(&pos, VALUE_SCLLOW_SDALOW, DIRECTION_SCLOUT_SDAOUT);
+	expect_pins(&pos, VALUE_SCLHIGH_SDALOW, DIRECTION_SCLOUT_SDAOUT);
+	expect_pins(&pos, VALUE_SCLHIGH_SDAHIGH, DIRECTION_SCLOUT_SDAOUT);
+	expect_byte(&pos, MPSSE_CMD_GET_DATA_BITS_LOWBYTE);
+	expect_byte(&pos, MPSSE_CMD_SEND_IMMEDIATE);
+	assert(pos == mock.command_len);
+	expect_io(reads, 0);
+}
+
+static void expect_pac_block(struct pac1934 *pac, int reg, int reads)
+{
+	struct pac193x_reg_data data = {0};
+
+	assert(pac->power_device.power_get_data(pac, &data) == 0);
+	expect_frame(PAC_ADDR, reg, sizeof(sample), reads);
+	for (int i = 0; i < 4; i++) {
+		assert(data.vbus[i] == (i + 1) * (0x1001 * (32.0 / 65536.0)));
+		assert(data.vsense[i] == (i + 1) * (0x2005 * (100000.0 / 65536.0)));
+	}
+}
+
+static void expect_rejected_block(struct ft4232h *bus)
+{
+	const unsigned char reg = 0x07;
+	unsigned char data[sizeof(sample)];
+
+	memset(data, 0xff, sizeof(data));
+	assert(ft4232h_i2c_transfer(bus, PAC_ADDR, &reg, 1, data, sizeof(data)) < 0);
+	for (size_t i = 0; i < sizeof(data); i++)
+		assert(data[i] == 0xff);
+}
+
+static void test_muxes(struct i2c_device *bus)
+{
+	void *(*const create[])(char *, void *) = {pca9548_create, pca9847_create};
+	const unsigned char select[] = {0x20, 0x0d}, reg = 0x07;
+	unsigned char data[sizeof(sample)];
+
+	for (size_t i = 0; i < sizeof(select); i++) {
+		prepare_io(2, 0);
+		struct i2c_mux *mux = create[i]("mux{addr=0x70;channel=5}", bus);
+		assert(mux != NULL);
+		expect_frame(0x70, select[i], 0, 1); /* Select with its own STOP. */
+
+		prepare_io(3, 1);
+		assert(mux->i2c_device.i2c_transfer(mux, PAC_ADDR, &reg, 1, data, sizeof(data)) == 0);
+		expect_frame(PAC_ADDR, reg, sizeof(sample), 1);
+		assert(memcmp(data, sample, sizeof(data)) == 0);
+		free(mux);
+	}
+}
+
+void test_i2c_transactions(void)
+{
+	struct ft4232h bus = {
+		.i2c_device.i2c_transfer = ft4232h_i2c_transfer,
+		.ftdi_info = &mock_ftdi,
+		.dir_bitmask = PIN_DIRECTIONS,
+		.val_bitmask = PIN_VALUES,
+	};
+	struct pac1934 *pac = pac1934_create("pac1934{addr=0x10}", &bus.i2c_device);
+	struct pac193x_reg_data data = {.vbus = {-1, -2, -3, -4}, .vsense = {-1, -2, -3, -4}};
+
+	assert(pac != NULL);
+
+	for (int nack = -1; nack < 2; nack++) {
+		prepare_io(2, 0);
+		if (nack >= 0)
+			mock.reply[nack] |= 1;
+		int status = pac->power_device.power_set_snapshot(pac);
+		assert(nack >= 0 ? status < 0 : status == 0);
+		expect_frame(PAC_ADDR, 0, 0, 1);
+	}
+	prepare_io(3, 1);
+	expect_pac_block(pac, 0x07, 1);
+	pac->power_device.power_set_hwfilter(pac, 1);
+	prepare_io(3, 1);
+	expect_pac_block(pac, 0x0f, 1);
+	prepare_io(3, 1);
+	mock.read_limit = 7;
+	mock.empty_read = 2; /* Status-only USB packet between response fragments. */
+	expect_pac_block(pac, 0x0f, 4);
+
+	for (int nack = 0; nack < 3; nack++) {
+		prepare_io(3, 1);
+		mock.reply[nack] |= 1;
+		expect_rejected_block(&bus);
+		expect_io(1, 0); /* All data and the STOP sample are drained even on NACK. */
+	}
+	prepare_io(3, 1);
+	mock.reply_len--; /* Data alone is insufficient without the STOP sample. */
+	expect_rejected_block(&bus);
+	expect_io(RETRIED, 1);
+	prepare_io(3, 1);
+	mock.short_write = 1;
+	expect_rejected_block(&bus);
+	expect_io(0, 1);
+
+	prepare_io(3, 1);
+	mock.reply_len -= 3;
+	assert(pac->power_device.power_get_data(pac, &data) < 0);
+	for (int i = 0; i < 4; i++)
+		assert(data.vbus[i] == -1 - i && data.vsense[i] == -1 - i);
+	expect_io(RETRIED, 1);
+
+	test_muxes(&bus.i2c_device);
+	free(pac);
+}

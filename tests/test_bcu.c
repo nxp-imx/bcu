@@ -2,15 +2,23 @@
 /* Include the CLI to exercise internal helpers without exporting test APIs. */
 #define main bcu_cli_main
 #define build_device_linkedlist_forward test_build_device_linkedlist_forward
+#define build_device_linkedlist_smart test_build_device_linkedlist_smart
 #define free_device_linkedlist_backward test_free_device_linkedlist_backward
 #define ft4232h_i2c_remove_all test_ft4232h_i2c_remove_all
 #define bcu_eeprom_checkboard test_bcu_eeprom_checkboard
+#define clock_gettime test_clock_gettime
+#define msleep test_msleep
+#define us_sleep test_us_sleep
 #include "../bcu.c"
 #undef main
 #undef build_device_linkedlist_forward
+#undef build_device_linkedlist_smart
 #undef free_device_linkedlist_backward
 #undef ft4232h_i2c_remove_all
 #undef bcu_eeprom_checkboard
+#undef clock_gettime
+#undef msleep
+#undef us_sleep
 
 #include <assert.h>
 
@@ -18,6 +26,126 @@ static struct eeprom_device mock_eeprom;
 static int mock_build_fails;
 static int mock_build_calls;
 static int mock_probe_status;
+
+static uint64_t mock_clock, mock_sleep;
+static int mock_path_changes, mock_io_us, mock_read_fail;
+static int mock_refreshes, mock_reads, mock_temp_reads, mock_gpio_reads;
+static int mock_sr_level, mock_srd_level;
+static const char *mock_path;
+
+struct mock_sample_bus {
+	struct i2c_device device;
+	uint64_t last_refresh;
+	int route;
+};
+
+static int mock_sample_transfer(void *bus, int addr, const unsigned char *tx,
+				int tx_len, unsigned char *rx, int rx_len)
+{
+	struct mock_sample_bus *mock = bus;
+
+	assert(addr == 0x10);
+	assert(mock_clock >= mock->last_refresh + PAC1934_REFRESH_DELAY_US);
+	mock_clock += mock_io_us;
+	if (rx_len) {
+		assert(tx_len == 1 && tx[0] == PAC1934_REG_VBUS1_AVG_ADDR && rx_len == 16);
+		assert(mock->last_refresh && mock_refreshes > mock_reads);
+		if (mock_read_fail) {
+			mock_read_fail--;
+			return -1;
+		}
+		memset(rx, 0, rx_len);
+		for (int i = 0; i < MAX_PAC193X_CHANNELS; i++) {
+			rx[2 * i] = 8 * (i + 1);
+			rx[8 + 2 * i] = (mock->route + 1) * 16 * (i + 1);
+		}
+		mock_reads++;
+	} else if (tx_len == 1) {
+		assert(tx[0] == 0);
+		mock->last_refresh = mock_clock;
+		mock_refreshes++;
+	} else {
+		assert(tx_len == 2 &&
+		       (tx[0] == PAC1934_REG_NEG_PWR_ADDR || tx[0] == PAC1934_REG_CHANNEL_DIS_AND_SMBUS_ADDR));
+	}
+	return 0;
+}
+
+static int mock_sample_gpio_read(void *gpio_device, unsigned char *value)
+{
+	(void)gpio_device;
+	*value = strcmp(mock_path, "/mock-srd") == 0 ? mock_srd_level : mock_sr_level;
+	mock_gpio_reads++;
+	return 0;
+}
+
+static int mock_sample_gpio_write(void *gpio_device, unsigned char value)
+{
+	(void)gpio_device;
+	if (strcmp(mock_path, "/mock-srd") == 0) {
+		mock_srd_level = value != 0;
+	} else {
+		mock_sr_level = value != 0;
+	}
+	return 0;
+}
+
+static float mock_sample_temp_read(void *temp)
+{
+	(void)temp;
+	assert(strcmp(mock_path, "/mock-temp") == 0);
+	mock_temp_reads++;
+	return 24.5f;
+}
+
+static struct mock_sample_bus mock_buses[] = {
+	{.device.i2c_transfer = mock_sample_transfer, .route = 0},
+	{.device.i2c_transfer = mock_sample_transfer, .route = 1},
+};
+static struct gpio_device mock_sr = {
+	.gpio_get_output = mock_sample_gpio_read,
+	.gpio_write = mock_sample_gpio_write,
+	.active_level = 1,
+};
+static struct temp_device mock_temp = {.temp_read = mock_sample_temp_read};
+
+int test_clock_gettime(clockid_t id, struct timespec *time)
+{
+	assert(id == CLOCK_MONOTONIC);
+	time->tv_sec = mock_clock / 1000000;
+	time->tv_nsec = (mock_clock % 1000000) * 1000;
+	return 0;
+}
+
+void test_us_sleep(int duration)
+{
+	mock_clock += duration;
+	mock_sleep += duration;
+}
+
+void test_msleep(int duration)
+{
+	test_us_sleep(duration * 1000);
+}
+
+void *test_build_device_linkedlist_smart(void **head, char *path, void *old_head, char *old_path)
+{
+	assert(old_head ? old_path && strcmp(old_path, mock_path) == 0 : !old_path);
+	assert(!old_path || strcmp(old_path, path) != 0);
+	mock_path_changes++;
+	mock_path = path;
+	if (strcmp(path, "/mock-bus0") == 0) {
+		*head = &mock_buses[0];
+	} else if (strcmp(path, "/mock-bus1") == 0) {
+		*head = &mock_buses[1];
+	} else if (strcmp(path, "/mock-sr") == 0 || strcmp(path, "/mock-srd") == 0) {
+		*head = &mock_sr;
+	} else {
+		assert(strcmp(path, "/mock-temp") == 0);
+		*head = &mock_temp;
+	}
+	return *head;
+}
 
 void *test_build_device_linkedlist_forward(void **head, char *path)
 {
@@ -29,7 +157,10 @@ void *test_build_device_linkedlist_forward(void **head, char *path)
 
 void test_free_device_linkedlist_backward(struct device *device)
 {
-	assert(device == NULL || device == (struct device *)&mock_eeprom);
+	assert(device == NULL || device == (struct device *)&mock_eeprom ||
+	       device == &mock_buses[0].device.device || device == &mock_buses[1].device.device ||
+	       device == &mock_sr.device || device == &mock_temp.device);
+	mock_path = NULL;
 }
 
 void test_ft4232h_i2c_remove_all(int enable_handler)
@@ -402,6 +533,97 @@ static void test_rail_stats(void)
 	assert(close_enough(stats.pavg, stats.cavg * stats.vavg));
 }
 
+static void test_sample_plan_on_all_boards(void)
+{
+	struct options_setting setting = {0};
+
+	for (int b = 0; b < num_of_boards; b++) {
+		struct board_info *board = get_board_by_id(b);
+		struct sample_core core = {.setting = &setting, .board = board};
+		unsigned char saved[MAX_NUMBER_OF_MAPPING];
+		int i, rails = 0;
+
+		for (i = 0; board->mappings[i].name; i++) {
+			assert(i < MAX_NUMBER_OF_MAPPING);
+			saved[i] = board->mappings[i].initinfo;
+			if (board->mappings[i].type == power) {
+				board->mappings[i].initinfo = ++rails;
+			}
+		}
+		assert(sample_build_plan(&core) == 0);
+		assert(core.num_active_rails == rails);
+		assert(!rails || core.num_pacs > 0);
+		while (i-- > 0) {
+			board->mappings[i].initinfo = saved[i];
+		}
+		sample_core_free(&core);
+	}
+}
+
+static void test_sample_capture(void)
+{
+	struct mapping mappings[] = {
+		{"rail", power, "/mock-bus0/pac1934{group=1;sensor=1;addr=0x11;rsense1=10;group2=7;sensor2=2;rsense2=100}", 1},
+		{"alias", power, "/mock-bus0/pac1934{group=3;sensor=1;addr=0x10;rsense1=20;rsense2=40}", 2},
+		{"repeated_group", power, "/mock-bus0/pac1934{group=1;sensor=2;addr=0x10;rsense1=30;rsense2=0}", 3},
+		{"hidden_alt", power, "/mock-bus1/pac1934{group=7;sensor=1;addr=0x10;rsense1=20;rsense2=0}", 0},
+		{"SR_rail", gpio, "/mock-sr", 0},
+		{"SRD_rail", gpio, "/mock-srd", 0},
+		{"SR_alias", gpio, "/mock-sr", 0},
+		{"temp", temperature, "/mock-temp", 0},
+		{NULL, 0, NULL, 0},
+	};
+	struct board_info board = {.mappings = mappings};
+	struct options_setting setting = {0};
+	struct sample_core core;
+
+	setting.temperature = 1;
+	setting.use_hwfilter = 1;
+	mock_clock = 1000000;
+	mock_io_us = 100;
+	mock_sr_level = mock_srd_level = 1;
+	assert(sample_core_init(&core, &setting, &board) == 0);
+	assert(core.num_pacs == 2 && core.num_active_pacs == 1);
+	assert(core.pac_by_group[0] == core.pac_by_group[2]);
+	assert(core.pac_by_group[0] != core.pac_by_group[6]);
+	assert(mock_refreshes == 1);
+	assert(sample_core_read(&core) == 0);
+	assert(mock_reads == 1 && mock_temp_reads == 1 && core.degrees == 24.5f);
+	assert(close_enough(core.cnow_fwrite[0], 625.0));
+	assert(close_enough(core.cnow_fwrite[1], 312.5));
+	assert(close_enough(core.cnow_fwrite[2], 12500.0 / 30));
+
+	/* Revisit the bus after reading temp, then run all three rails from one read. */
+	mock_path_changes = 0;
+	assert(sample_core_read(&core) == 0);
+	assert(mock_path_changes == 2 && mock_reads == 2);
+
+	/* Switching a shared shunt refreshes both rail selections and enables
+	 * the alternate sensor, even though its primary display row is hidden.
+	 */
+	assert(sample_toggle_range(&core, 0) == 0);
+	assert(sample_core_read(&core) == 0);
+	assert(core.num_active_pacs == 2 && mock_reads == 4 && mock_gpio_reads == 8);
+	assert(close_enough(core.cnow_fwrite[0], 250.0));
+	assert(close_enough(core.cnow_fwrite[1], 156.25));
+	assert(core.stats[3].data_size == 0);
+
+	/* Slow enough I/O hides the refresh delay; no fixed per-frame sleep. */
+	mock_sleep = 0;
+	mock_io_us = 1200;
+	assert(sample_core_read(&core) == 0 && mock_sleep == 0);
+	assert(core.stats[0].data_size == 4);
+
+	/* A recovered read failure still discards the frame, not its retry delay. */
+	mock_read_fail = 1;
+	assert(sample_core_read(&core) == 1);
+	assert(mock_sleep == 1000 && core.stats[0].data_size == 4);
+	assert(sample_core_read(&core) == 0 && core.stats[0].data_size == 5);
+	sample_core_free(&core);
+}
+
+void test_i2c_transactions(void);
+
 int main(void)
 {
 	assert(load_board_data() == 0);
@@ -416,6 +638,9 @@ int main(void)
 	test_board_table();
 	test_rail_range();
 	test_rail_stats();
+	test_sample_plan_on_all_boards();
+	test_sample_capture();
+	test_i2c_transactions();
 	puts("All regression tests passed.");
 	return 0;
 }

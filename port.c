@@ -220,12 +220,9 @@ int ft_set_bitmode(struct ftdi_info* ftdi, int mask, int mode)
 int ft_write(struct ftdi_info* ftdi, unsigned char* buffer, int size)
 {
 #ifdef _WIN32
-	int bytes_written;
+	DWORD bytes_written = 0;
 	int status = ftdi->FT_write(ftdi->ftdi, buffer, size, &bytes_written);
-	if (bytes_written <= 0)
-		return -1;
-	else
-		return status;
+	return (status || bytes_written == 0) ? -1 : (int)bytes_written;
 #else
 	return ftdi_write_data(ftdi->ftdi, (const unsigned char*)buffer, size);
 #endif
@@ -234,12 +231,9 @@ int ft_write(struct ftdi_info* ftdi, unsigned char* buffer, int size)
 int ft_read(struct ftdi_info* ftdi, unsigned char* buffer, int size)
 {
 #ifdef _WIN32
-	int bytes_read;
+	DWORD bytes_read = 0;
 	int status = ftdi->FT_read(ftdi->ftdi, buffer, size, &bytes_read);
-	if (bytes_read <= 0)
-		return -1;
-	else
-		return status;
+	return (status || bytes_read == 0) ? -1 : (int)bytes_read;
 #else
 	return ftdi_read_data(ftdi->ftdi, (unsigned char*)buffer, size);
 #endif
@@ -678,9 +672,10 @@ int ft_open_channel_by_id(struct ftdi_info* fi, int channel, char* id)
 				printf("open channel can only range from 0 to 4\n");
 			}
 
-			//status = fi->FT_open_ex(0x192, OPEN_BY_LOCATION, &fi->ftdi);
-			if (!status)
+			if (!status) {
+				fi->FT_set_timeouts(fi->ftdi, 300, 300);
 				fi->isinit = 1;
+			}
 			return status;
 		}
 	}

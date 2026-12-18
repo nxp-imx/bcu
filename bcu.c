@@ -53,6 +53,7 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <stdarg.h>
+#include <stdint.h>
 
 #include "port.h"
 #include "bcu_parser.h"
@@ -1496,7 +1497,9 @@ static int monitor_size(int columns_or_rows)
 	CONSOLE_SCREEN_BUFFER_INFO csbi;
 	int columns, rows;
 
-	GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbi);
+	if (!GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbi)) {
+		return 0;
+	}
 	columns = csbi.srWindow.Right - csbi.srWindow.Left + 1;
 	rows = csbi.srWindow.Bottom - csbi.srWindow.Top + 1;
 
@@ -1509,7 +1512,9 @@ static int monitor_size(int columns_or_rows)
 
 #else
 	struct winsize w;
-	ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+	if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) < 0) {
+		return 0;
+	}
 
 	//printf ("current lines %d\n", w.ws_row);
 	//printf ("current columns %d\n", w.ws_col);
@@ -1804,6 +1809,23 @@ struct rail_stats {
 	double data_size;
 };
 
+struct sample_channel {
+	int group, sensor, rsense;
+};
+
+struct sample_rail {
+	struct sample_channel sense[2]; /* primary and alternate shunt */
+	int sr_gpio[2]; /* SR_ and optional SRD_ */
+};
+
+struct sample_pac {
+	char *bus_path;
+	struct power_device *device;
+	struct pac193x_reg_data data;
+	uint64_t ready_at;
+	int configured;
+};
+
 struct sample_core {
 	struct options_setting *setting;
 	struct board_info *board;
@@ -1824,12 +1846,17 @@ struct sample_core {
 	int range_control;
 	double cur_range[MAX_NUMBER_OF_MAPPING];
 	double unused_range[MAX_NUMBER_OF_MAPPING];
-	struct pac193x_reg_data pac_data[MAX_NUMBER_OF_POWER];
-	char (*pac193x_group_path)[MAX_PATH_LENGTH];
-	int pac_group_num;
+	struct sample_rail rails[MAX_NUMBER_OF_MAPPING];
+	int active_rails[MAX_NUMBER_OF_MAPPING];
+	int num_active_rails;
+	struct sample_pac pacs[MAX_NUMBER_OF_POWER];
+	int pac_by_group[MAX_NUMBER_OF_POWER];
+	int active_pacs[MAX_NUMBER_OF_POWER];
+	int num_pacs, num_active_pacs;
 	void *head;
 	void *end_point;
-	char previous_path[MAX_PATH_LENGTH];
+	char *previous_path;
+	char *temp_path;
 	int reset_flag;
 	unsigned long start;
 	float degrees;
@@ -1915,14 +1942,325 @@ static void rail_stats_update(struct rail_stats *stats, double voltage,
 	stats->data_size += 1;
 }
 
+/* Keep one live hardware route. Switching routes may reprogram a mux. */
+static void *sample_select_path(struct sample_core *core, char *path)
+{
+	if (core->previous_path && strcmp(path, core->previous_path) == 0) {
+		return core->end_point;
+	}
+	core->end_point = build_device_linkedlist_smart(&core->head, path, core->head,
+						      core->previous_path);
+	if (!core->end_point) {
+		printf("monitor: failed to open device path %s\n", path);
+		core->head = NULL;
+		core->previous_path = NULL;
+		return NULL;
+	}
+	core->previous_path = path;
+	return core->end_point;
+}
+
+static void sample_release_path(struct sample_core *core)
+{
+	free_device_linkedlist_backward(core->end_point);
+	core->head = NULL;
+	core->end_point = NULL;
+	core->previous_path = NULL;
+}
+
+static int sample_add_pac(struct sample_core *core, char *path)
+{
+	char *leaf = strrchr(path, '/');
+	size_t len = leaf - path;
+	int addr = extract_parameter_value(leaf + 1, "addr");
+	struct sample_pac *pac = &core->pacs[core->num_pacs];
+
+	if (addr < 0 || addr > 0x7f) {
+		return -1;
+	}
+	/* Logical groups can share a chip, but identical I2C addresses on
+	 * different FTDI or mux channels must be sampled independently.
+	 */
+	for (int i = 0; i < core->num_pacs; i++) {
+		struct sample_pac *other = &core->pacs[i];
+
+		if (other->device->power_get_addr(other->device) == addr &&
+		    strlen(other->bus_path) == len && strncmp(other->bus_path, path, len) == 0) {
+			return i;
+		}
+	}
+	pac->bus_path = malloc(len + 1);
+	if (!pac->bus_path) {
+		return -1;
+	}
+	memcpy(pac->bus_path, path, len);
+	pac->bus_path[len] = '\0';
+	pac->device = pac1934_create(leaf + 1, NULL);
+	if (!pac->device) {
+		free(pac->bus_path);
+		return -1;
+	}
+	pac->device->power_set_hwfilter(pac->device, core->setting->use_hwfilter);
+	return core->num_pacs++;
+}
+
+static int sample_build_plan(struct sample_core *core)
+{
+	struct board_info *board = core->board;
+	char *group_paths[MAX_NUMBER_OF_POWER] = {0};
+	char *fallback_paths[MAX_NUMBER_OF_POWER] = {0};
+	int last_group = -1;
+
+	for (int i = 0; board->mappings[i].name; i++) {
+		struct mapping *mapping = &board->mappings[i];
+		char sr_name[100];
+		struct sample_rail *rail;
+		char *leaf;
+		int group, sensor, group2, sensor2;
+
+		if (i >= MAX_NUMBER_OF_MAPPING) {
+			return -1;
+		}
+		if (mapping->type != power) {
+			continue;
+		}
+		core->n++;
+		leaf = strrchr(mapping->path, '/');
+		group = leaf && leaf != mapping->path && strncmp(leaf, "/pac1934{", 9) == 0 ?
+			extract_parameter_value(leaf + 1, "group") : -1;
+		if (group < 1 || group > MAX_NUMBER_OF_POWER) {
+			if (!mapping->initinfo) {
+				continue;
+			}
+			printf("monitor: invalid PAC1934 group for rail %s\n", mapping->name);
+			return -1;
+		}
+		if (!fallback_paths[group - 1]) {
+			fallback_paths[group - 1] = mapping->path;
+		}
+		if (!mapping->initinfo) {
+			continue;
+		}
+		/* Keep the existing representative when a board lists a group in
+		 * multiple runs: the first enabled rail in its last run wins.
+		 */
+		if (group != last_group) {
+			group_paths[group - 1] = mapping->path;
+			last_group = group;
+		}
+		rail = &core->rails[i];
+		sensor = extract_parameter_value(leaf + 1, "sensor");
+		group2 = extract_parameter_value(leaf + 1, "group2");
+		sensor2 = extract_parameter_value(leaf + 1, "sensor2");
+		if (group2 == -1) {
+			group2 = group;
+		}
+		if (sensor2 == -1) {
+			sensor2 = sensor;
+		}
+		if (sensor < 1 || sensor > MAX_PAC193X_CHANNELS ||
+		    sensor2 < 1 || sensor2 > MAX_PAC193X_CHANNELS ||
+		    group2 < 1 || group2 > MAX_NUMBER_OF_POWER) {
+			printf("monitor: invalid PAC1934 channel for rail %s\n", mapping->name);
+			return -1;
+		}
+		rail->sense[0].group = group - 1;
+		rail->sense[0].sensor = sensor - 1;
+		rail->sense[0].rsense = extract_parameter_value(leaf + 1, "rsense1");
+		rail->sense[1].group = group2 - 1;
+		rail->sense[1].sensor = sensor2 - 1;
+		rail->sense[1].rsense = extract_parameter_value(leaf + 1, "rsense2");
+		snprintf(sr_name, sizeof(sr_name), "SR_%s", mapping->name);
+		rail->sr_gpio[0] = get_item_location(sr_name, board);
+		snprintf(sr_name, sizeof(sr_name), "SRD_%s", mapping->name);
+		rail->sr_gpio[1] = get_item_location(sr_name, board);
+		core->active_rails[core->num_active_rails++] = i;
+	}
+	for (int i = 0; i < core->num_active_rails; i++) {
+		struct sample_rail *rail = &core->rails[core->active_rails[i]];
+		int group = rail->sense[1].group;
+
+		/* An enabled rail's alternate channel may be on a different PAC
+		 * whose primary rails are all hidden (show_id=0).
+		 */
+		if (rail->sr_gpio[0] >= 0 && !group_paths[group]) {
+			group_paths[group] = fallback_paths[group];
+		}
+	}
+	for (int i = 0; i < MAX_NUMBER_OF_POWER; i++) {
+		core->pac_by_group[i] = -1;
+		if (group_paths[i]) {
+			core->pac_by_group[i] = sample_add_pac(core, group_paths[i]);
+			if (core->pac_by_group[i] < 0) {
+				printf("monitor: failed to prepare PAC1934 group %d\n", i + 1);
+				return -1;
+			}
+		}
+	}
+	return 0;
+}
+
+static int sample_sync_ranges(struct sample_core *core, int initial)
+{
+	struct mapping *mappings = core->board->mappings;
+	int used[MAX_NUMBER_OF_POWER] = {0};
+
+	for (int r = 0; r < core->num_active_rails; r++) {
+		int i = core->active_rails[r];
+		struct sample_rail *rail = &core->rails[i];
+
+		if (rail->sr_gpio[0] >= 0) {
+			if (initial && core->setting->rangefixed == 1) {
+				int level = mappings[i].initinfo & 3;
+
+				if (level < 2) {
+					if (set_gpiod(sample_select_path(core, mappings[rail->sr_gpio[0]].path), level)) {
+						return -1;
+					}
+					core->sr_level[i] = level;
+				}
+			} else {
+				for (int p = 0; p < 2 && rail->sr_gpio[p] >= 0; p++) {
+					struct mapping *pin = &mappings[rail->sr_gpio[p]];
+					struct gpio_device *gd = sample_select_path(core, pin->path);
+					int level = pin->initinfo & 0xf;
+					unsigned char data;
+
+					if (initial && core->setting->init && level < 2 && set_gpiod(gd, !level)) {
+						return -1;
+					}
+					if (get_gpiod(gd, &data)) {
+						return -1;
+					}
+					core->sr_level[i] = data != 0;
+				}
+			}
+		}
+
+		int range = core->sr_level[i] == 0;
+		const struct sample_channel *sense = &rail->sense[range];
+		int other_rsense = rail->sense[!range].rsense;
+		int pac_index = core->pac_by_group[sense->group];
+
+		if (sense->rsense <= 0 || pac_index < 0) {
+			printf("monitor: invalid sense resistor or missing PAC1934 for rail %s\n",
+			       mappings[i].name);
+			return -1;
+		}
+		core->cur_range[i] = 100000.0 / sense->rsense;
+		core->unused_range[i] = other_rsense ? 100000.0 / other_rsense : INFINITY;
+		used[pac_index] = 1;
+	}
+	core->num_active_pacs = 0;
+	for (int i = 0; i < core->num_pacs; i++) {
+		if (used[i]) {
+			core->active_pacs[core->num_active_pacs++] = i;
+		}
+	}
+	return 0;
+}
+
+static uint64_t sample_time_us(void)
+{
+#ifdef _WIN32
+	static LARGE_INTEGER freq;
+	LARGE_INTEGER ticks;
+
+	if (!freq.QuadPart) {
+		QueryPerformanceFrequency(&freq);
+	}
+	QueryPerformanceCounter(&ticks);
+	return (ticks.QuadPart / freq.QuadPart) * 1000000ULL +
+	       (ticks.QuadPart % freq.QuadPart) * 1000000ULL / freq.QuadPart;
+#else
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return now.tv_sec * 1000000ULL + now.tv_nsec / 1000;
+#endif
+}
+
+static void sample_wait_until(uint64_t deadline)
+{
+	uint64_t now;
+
+	while ((now = sample_time_us()) < deadline) {
+#ifdef _WIN32
+		/* The remaining wait is at most 1 ms; Sleep(1) may cost a whole tick. */
+		SwitchToThread();
+#else
+		us_sleep((int)(deadline - now));
+#endif
+	}
+}
+
+static int sample_pac_operation(struct sample_pac *pac, int read_data)
+{
+	struct power_device *pd = pac->device;
+
+	for (int retry = 0; retry < 50; retry++) {
+		int status;
+
+		if (pac->ready_at) {
+			sample_wait_until(pac->ready_at);
+		}
+		if (read_data) {
+			status = pd->power_get_data(pd, &pac->data);
+		} else {
+			status = pd->power_set_snapshot(pd);
+			/* The bus transfer waits for STOP. Round up the timestamp;
+			 * even after a transport error the command may have arrived.
+			 */
+			pac->ready_at = sample_time_us() + PAC1934_REFRESH_DELAY_US + 1;
+		}
+		if (!status) {
+			return retry ? 1 : 0;
+		}
+		if (read_data && retry < 49) {
+			msleep(1);
+		}
+	}
+	printf("monitor: PAC1934 %s at 0x%x failed on %s\n",
+	       read_data ? "read" : "refresh", pd->power_get_addr(pd), pac->bus_path);
+	return -1;
+}
+
+static int sample_select_pac(struct sample_core *core, struct sample_pac *pac)
+{
+	pac->device->device.parent = sample_select_path(core, pac->bus_path);
+	return pac->device->device.parent ? 0 : -1;
+}
+
+static int sample_configure_pacs(struct sample_core *core)
+{
+	for (int i = 0; i < core->num_active_pacs; i++) {
+		struct sample_pac *pac = &core->pacs[core->active_pacs[i]];
+		struct power_device *pd = pac->device;
+
+		if (pac->configured) {
+			continue;
+		}
+		if (sample_select_pac(core, pac)) {
+			return -1;
+		}
+		if (pd->power_write_bipolar(pd, core->setting->use_bipolar) ||
+		    pd->power_write_no_skip(pd, core->setting->use_no_skip)) {
+			printf("monitor: failed to configure PAC1934 at 0x%x on %s\n",
+			       pd->power_get_addr(pd), pac->bus_path);
+			return -1;
+		}
+		if (sample_pac_operation(pac, 0) < 0) { /* latch the new configuration */
+			return -1;
+		}
+		pac->configured = 1;
+	}
+	return 0;
+}
+
 static int sample_core_init(struct sample_core *core,
 			    struct options_setting *setting,
 			    struct board_info *board)
 {
-	int a = 0, last_pac_group = 0, pac_group_count;
-	char sr_name[100];
-	char sr_path[MAX_PATH_LENGTH];
-
 	memset(core, 0, sizeof(*core));
 	core->setting = setting;
 	core->board = board;
@@ -1933,271 +2271,62 @@ static int sample_core_init(struct sample_core *core,
 		rail_stats_init(&core->stats[i]);
 		core->sr_level[i] = -1;
 	}
-	for (int i = 0; board->mappings[i].name != NULL; i++) {
-		if (board->mappings[i].type == power)
-			core->n++;
-	}
 	groups_init(core->groups, MAX_NUMBER_OF_GROUP);
 	core->num_of_groups = parse_groups(core->groups, board);
-	if (core->num_of_groups == -1)
-		return -1;
-
-	core->pac193x_group_path = calloc(MAX_NUMBER_OF_POWER,
-					  sizeof(*core->pac193x_group_path));
-	if (core->pac193x_group_path == NULL) {
-		printf("monitor: failed to allocate group path table\n");
+	if (core->num_of_groups < 0 || sample_build_plan(core) || sample_sync_ranges(core, 1)) {
 		return -1;
 	}
-	while (board->mappings[a].name != NULL) {
-		if (board->mappings[a].type == power &&
-		    board->mappings[a].initinfo != 0) {
-			core->end_point = build_device_linkedlist_smart(
-				&core->head, board->mappings[a].path, core->head,
-				core->previous_path);
-			strcpy(core->previous_path, board->mappings[a].path);
-			if (core->end_point == NULL) {
-				printf("monitor:failed to build device linkedlist\n");
-				return -1;
-			}
-			struct power_device *pd = core->end_point;
-			int now_pac_group = pd->power_get_group(pd);
+	if (setting->temperature) {
+		int temp = get_item_location("temp", board);
 
-			if (last_pac_group != now_pac_group) {
-				if (now_pac_group < 1 ||
-				    now_pac_group > MAX_NUMBER_OF_POWER) {
-					printf("monitor: invalid PAC1934 group %d\n",
-					       now_pac_group);
-					return -1;
-				}
-				strcpy(core->pac193x_group_path[now_pac_group - 1],
-				       board->mappings[a].path);
-				core->pac_group_num++;
-				last_pac_group = now_pac_group;
-			}
-
-			if (setting->rangefixed == 1) {
-				strcpy(sr_name, "SR_");
-				strcat(sr_name, board->mappings[a].name);
-				if (get_path(sr_path, sr_name, board) != -1) {
-					core->end_point = build_device_linkedlist_smart(
-						&core->head, sr_path, core->head,
-						core->previous_path);
-					strcpy(core->previous_path, sr_path);
-					if (core->end_point == NULL) {
-						printf("monitor:failed to build device linkedlist\n");
-						return -1;
-					}
-					struct gpio_device *gd = core->end_point;
-					if ((board->mappings[a].initinfo & 0x3) == 0) {
-						core->sr_level[a] = 0;
-						set_gpiod(gd, 0);
-					} else if ((board->mappings[a].initinfo & 0x3) == 1) {
-						core->sr_level[a] = 1;
-						set_gpiod(gd, 1);
-					}
-				} else {
-					core->sr_level[a] = -1;
-				}
-			} else {
-				strcpy(sr_name, "SR_");
-				strcat(sr_name, board->mappings[a].name);
-SR_PATH1:
-				if (get_path(sr_path, sr_name, board) != -1) {
-					core->end_point = build_device_linkedlist_smart(
-						&core->head, sr_path, core->head,
-						core->previous_path);
-					strcpy(core->previous_path, sr_path);
-					if (core->end_point == NULL) {
-						printf("monitor:failed to build device linkedlist\n");
-						return -1;
-					}
-					struct gpio_device *gd = core->end_point;
-					unsigned char data;
-
-					if (setting->init) {
-						if ((board->mappings[get_gpio_id(sr_name, board)].initinfo & 0xF) == 0)
-							set_gpiod(gd, 1);
-						else if ((board->mappings[get_gpio_id(sr_name, board)].initinfo & 0xF) == 1)
-							set_gpiod(gd, 0);
-					}
-					get_gpiod(gd, &data);
-					core->sr_level[a] = data == 0 ? 0 : 1;
-
-					if (strncmp(sr_name, "SR_", 3) == 0) {
-						strcpy(sr_name, "SRD_");
-						strcat(sr_name, board->mappings[a].name);
-						goto SR_PATH1;
-					}
-				} else if (strncmp(sr_name, "SRD_", 4) != 0) {
-					core->sr_level[a] = -1;
-				}
-			}
+		if (temp < 0) {
+			printf("temperature: failed to find temperature path\n");
+			setting->temperature = 0;
+		} else {
+			core->temp_path = board->mappings[temp].path;
 		}
-		a++;
 	}
-
-	pac_group_count = core->pac_group_num;
-	for (a = 0; a < MAX_NUMBER_OF_POWER; a++) {
-		if (strlen(core->pac193x_group_path[a]) < 10)
-			continue;
-		if (pac_group_count <= 0)
-			break;
-		core->end_point = build_device_linkedlist_smart(
-			&core->head, core->pac193x_group_path[a], core->head,
-			core->previous_path);
-		strcpy(core->previous_path, core->pac193x_group_path[a]);
-		if (core->end_point == NULL) {
-			printf("monitor:failed to build device linkedlist\n");
-			return -1;
-		}
-		struct power_device *pd = core->end_point;
-
-		if (setting->use_bipolar)
-			pd->power_write_bipolar(pd, 1);
-		else
-			pd->power_write_bipolar(pd, 0);
-
-		if (setting->use_no_skip)
-			pd->power_write_no_skip(pd, 1);
-		else
-			pd->power_write_no_skip(pd, 0);
-
-		pd->power_set_snapshot(pd);
-		pac_group_count--;
-	}
-
-	return 0;
+	return sample_configure_pacs(core);
 }
 
 static int sample_core_read(struct sample_core *core)
 {
 	struct options_setting *setting = core->setting;
-	struct board_info *board = core->board;
-	int a, b, pac_group_count;
-	int cannotacc = 0;
-	char sr_name[100];
-	char sr_path[MAX_PATH_LENGTH];
-	double voltage = 0, current = 0;
 
-	pac_group_count = core->pac_group_num;
-	for (a = 0; a < MAX_NUMBER_OF_POWER; a++) {
-		if (strlen(core->pac193x_group_path[a]) < 10)
-			continue;
-		if (pac_group_count <= 0)
-			break;
-		core->end_point = build_device_linkedlist_smart(
-			&core->head, core->pac193x_group_path[a], core->head,
-			core->previous_path);
-		strcpy(core->previous_path, core->pac193x_group_path[a]);
-		if (core->end_point == NULL) {
-			printf("monitor:failed to build device linkedlist\n");
+	if (core->reset_flag) {
+		if (sample_sync_ranges(core, 0) || sample_configure_pacs(core)) {
 			return -1;
 		}
-		struct power_device *pd = core->end_point;
-
-		pd->power_set_snapshot(pd);
-		pac_group_count--;
+		core->reset_flag = 0;
 	}
-	if (core->pac_group_num < 4)
+	if (!core->num_active_pacs) {
 		msleep(1);
-
-	pac_group_count = core->pac_group_num;
-	for (a = 0; a < MAX_NUMBER_OF_POWER; a++) {
-		if (pac_group_count <= 0)
-			break;
-		if (strlen(core->pac193x_group_path[a]) < 10)
-			continue;
-		core->end_point = build_device_linkedlist_smart(
-			&core->head, core->pac193x_group_path[a], core->head,
-			core->previous_path);
-		strcpy(core->previous_path, core->pac193x_group_path[a]);
-		if (core->end_point == NULL) {
-			printf("monitor:failed to build device linkedlist\n");
-			return -1;
-		}
-		struct power_device *pd = core->end_point;
-
-		if (setting->use_hwfilter)
-			pd->power_set_hwfilter(pd, 1);
-		else
-			pd->power_set_hwfilter(pd, 0);
-
-		if (setting->use_bipolar)
-			pd->power_set_bipolar(pd, 1);
-		else
-			pd->power_set_bipolar(pd, 0);
-
-		for (b = 0; b < 50; b++) {
-			if (pd->power_get_data(pd, &core->pac_data[a]) >= 0)
-				break;
-			cannotacc = 1;
-			msleep(1);
-		}
-		if (b == 50) {
-			printf("PAC1934 cannot access!\n");
-			return -1;
-		}
-		if (cannotacc == 1)
-			break;
-		pac_group_count--;
 	}
-	if (cannotacc == 1)
-		return 1;
+	/* Snapshot every active chip first so their settling times overlap. */
+	for (int read_data = 0; read_data <= 1; read_data++) {
+		for (int i = 0; i < core->num_active_pacs; i++) {
+			struct sample_pac *pac = &core->pacs[core->active_pacs[i]];
+			int status;
 
-	for (int i = 0; board->mappings[i].name != NULL; i++) {
-		if (board->mappings[i].type != power ||
-		    board->mappings[i].initinfo == 0)
-			continue;
-
-		if (core->reset_flag == 1) {
-			strcpy(sr_name, "SR_");
-			strcat(sr_name, board->mappings[i].name);
-SR_PATH2:
-			if (get_path(sr_path, sr_name, board) != -1) {
-				core->end_point = build_device_linkedlist_smart(
-					&core->head, sr_path, core->head,
-					core->previous_path);
-				strcpy(core->previous_path, sr_path);
-				if (core->end_point == NULL) {
-					printf("monitor:failed to build device linkedlist\n");
-					return -1;
-				}
-				struct gpio_device *gd = core->end_point;
-				unsigned char data;
-				get_gpiod(gd, &data);
-				core->sr_level[i] = data == 0 ? 0 : 1;
-
-				if (strncmp(sr_name, "SR_", 3) == 0) {
-					strcpy(sr_name, "SRD_");
-					strcat(sr_name, board->mappings[i].name);
-					goto SR_PATH2;
-				}
-			} else if (strncmp(sr_name, "SRD_", 4) != 0) {
-				core->sr_level[i] = -1;
+			if (sample_select_pac(core, pac)) {
+				return -1;
+			}
+			status = sample_pac_operation(pac, read_data);
+			if (status) { /* Don't publish a partially updated frame. */
+				return status;
 			}
 		}
+	}
 
-		core->end_point = build_device_linkedlist_smart(
-			&core->head, board->mappings[i].path, core->head,
-			core->previous_path);
-		strcpy(core->previous_path, board->mappings[i].path);
-		if (core->end_point == NULL) {
-			printf("monitor:failed to build device linkedlist\n");
-			return -1;
-		}
-		struct power_device *pd = core->end_point;
-
-		if (core->sr_level[i] == 0)
-			pd->switch_sensor(pd, 1);
-		else
-			pd->switch_sensor(pd, 0);
-
-		int group = pd->power_get_group(pd) - 1;
-		int sensor = pd->power_get_sensor(pd) - 1;
-		voltage = core->pac_data[group].vbus[sensor] -
-			  (core->pac_data[group].vsense[sensor] / 1000000);
-		current = core->pac_data[group].vsense[sensor] /
-			  pd->power_get_cur_res(pd);
+	for (int r = 0; r < core->num_active_rails; r++) {
+		int i = core->active_rails[r];
+		int range = core->sr_level[i] == 0;
+		const struct sample_rail *rail = &core->rails[i];
+		const struct sample_channel *sense = &rail->sense[range];
+		const struct pac193x_reg_data *data = &core->pacs[core->pac_by_group[sense->group]].data;
+		double vsense = data->vsense[sense->sensor];
+		double voltage = data->vbus[sense->sensor] - vsense / 1000000;
+		double current = vsense / sense->rsense;
 		if (current < -1000 && voltage < 0.4) {
 			voltage = 0;
 			current = 0;
@@ -2210,9 +2339,6 @@ SR_PATH2:
 							 core->stats[i].cavg,
 							 &current);
 
-		core->cur_range[i] = 100000.0 / pd->power_get_cur_res(pd);
-		core->unused_range[i] = 100000.0 / pd->power_get_unused_res(pd);
-
 		double power = current * voltage;
 		core->vnow[i] = voltage;
 		core->cnow[i] = current;
@@ -2224,9 +2350,6 @@ SR_PATH2:
 				  core->range_level[i], setting->use_rms);
 		core->pavg_server_data_size[i] += 1;
 	}
-
-	if (core->reset_flag == 1)
-		core->reset_flag = 0;
 
 	for (int k = 0; k < core->num_of_groups; k++) {
 		core->groups[k].sum = 0;
@@ -2249,18 +2372,13 @@ SR_PATH2:
 		core->groups[k].avg_data_size++;
 	}
 
-	if (setting->temperature) {
-		char tpath[MAX_PATH_LENGTH];
-		if (get_path(tpath, "temp", board) == -1) {
-			printf("temperature: failed to find temperature path\n");
-			setting->temperature = 0;
-		} else {
-			core->end_point = build_device_linkedlist_smart(
-				&core->head, tpath, core->head,
-				core->previous_path);
-			struct temp_device *temp = core->end_point;
-			core->degrees = temp->temp_read(temp);
+	if (core->temp_path) {
+		struct temp_device *temp = sample_select_path(core, core->temp_path);
+
+		if (!temp) {
+			return -1;
 		}
+		core->degrees = temp->temp_read(temp);
 	}
 
 	return 0;
@@ -2268,10 +2386,32 @@ SR_PATH2:
 
 static void sample_core_free(struct sample_core *core)
 {
-	free_device_linkedlist_backward(core->end_point);
-	free(core->pac193x_group_path);
-	core->pac193x_group_path = NULL;
-	core->end_point = NULL;
+	sample_release_path(core);
+	for (int i = 0; i < core->num_pacs; i++) {
+		free(core->pacs[i].device);
+		free(core->pacs[i].bus_path);
+	}
+	core->num_pacs = 0;
+}
+
+static int sample_toggle_range(struct sample_core *core, int rail_index)
+{
+	for (int p = 0; p < 2; p++) {
+		int gpio_id = core->rails[rail_index].sr_gpio[p];
+		struct gpio_device *gd;
+		unsigned char data;
+
+		if (gpio_id < 0) {
+			continue;
+		}
+		gd = sample_select_path(core, core->board->mappings[gpio_id].path);
+		if (get_gpiod(gd, &data) || set_gpiod(gd, data == 0)) {
+			return -1;
+		}
+		msleep(2);
+		core->reset_flag = 1; /* A GPIO can control more than one rail. */
+	}
+	return 0;
 }
 
 static void sample_dump_header(struct sample_core *core, FILE *fptr)
@@ -2413,12 +2553,13 @@ static void monitor(struct options_setting* setting)
 	struct sample_core core;
 	struct output_buffer frame = {0};
 	char ch = ' ';
-	char sr_path[MAX_PATH_LENGTH];
-	char sr_name[100];
 	unsigned long avgstart, maxminstart;
-	unsigned long times = 1;
+	unsigned long times = 0;
+	int max_length = get_max_power_name_length(board);
+	int narrow_terminal = 0;
 	FILE* fptr = NULL;
 
+	max_length = max_length > 25 ? 25 : max_length < 8 ? 8 : max_length;
 	if (setting->dump == 1)
 	{
 		fptr = fopen(setting->dumpname, "w+");
@@ -2438,22 +2579,12 @@ static void monitor(struct options_setting* setting)
 	printf("%s", g_vt_clear);
 	monitor_terminal_enter();
 
-#if 1
-	unsigned long last_display = 0, now_display;
+	unsigned long last_display = 0, last_progress = 0;
 	while (!GV_MONITOR_TERMINATED)
 	{
-		get_msecond(&now_display);
-		int candisplay = 0, interval;
-		interval = now_display - last_display;
-		if (interval > setting->refreshms || last_display == 0)
-		{
-			candisplay = 1;
-			last_display = now_display;
-		}
-		else
-		{
-			candisplay = 0;
-		}
+		unsigned long now_display, interval;
+		int candisplay, show_progress;
+		int available_width = 0, available_height = 0;
 		int sample_status = sample_core_read(&core);
 		if (sample_status < 0)
 			goto err_out;
@@ -2464,22 +2595,20 @@ static void monitor(struct options_setting* setting)
 			sample_dump_row(&core, fptr);
 		times++;
 
-		//then display
-		int max_length, location_length, available_width, available_height;
-		available_width = monitor_size(GET_COLUMN);
-		available_height = monitor_size(GET_ROW);
-		if (candisplay == 1)
-		{
+		get_msecond(&now_display);
+		interval = last_display ? now_display - last_display : 0;
+		candisplay = !setting->nodisplay && (!last_display ||
+			((long)interval > setting->refreshms && (!narrow_terminal || interval >= 1000)));
+		if (candisplay) {
+			int location_length;
+
+			last_display = now_display;
+			available_width = monitor_size(GET_COLUMN);
+			available_height = monitor_size(GET_ROW);
 			output_buffer_printf(&frame, "%s", g_vt_home); //move cursor to the 0,0
 			output_buffer_printf(&frame, "%s", g_vt_clear_line);
-
-		}
-		if (setting->nodisplay == 0 && candisplay == 1)
-		{
 			output_buffer_printf(&frame, "%s", g_vt_green); //set the word as green
 
-			max_length = (get_max_power_name_length(board) <= 25) ? get_max_power_name_length(board) : 25;
-			max_length = (max_length < 8) ? 8 : max_length; //the word "location" has a minimum of 8 letters
 			location_length = max_length + 3;//1 for letter, 1 for space between letter and location_name, 1 for space between location and '|''
 			if (core.range_control)
 				location_length++; //1 for '*'
@@ -2492,11 +2621,12 @@ static void monitor(struct options_setting* setting)
 				if (core.range_control == 2)
 					output_buffer_printf(&frame, "please set window's width to be at least 155 character wide\n");
 				else
-				output_buffer_printf(&frame, "please set window's width to be at least 85 character wide\n");
-				output_buffer_flush(&frame);
-				msleep(1000);
-				continue;
+					output_buffer_printf(&frame, "please set window's width to be at least 85 character wide\n");
+				narrow_terminal = 1;
+				candisplay = 0;
+				goto display_done;
 			}
+			narrow_terminal = 0;
 
 			output_buffer_padding(&frame, " ", location_length);
 			if (available_width - max_length > DISPLAY_WIDTH_MODE_4)
@@ -2755,41 +2885,8 @@ static void monitor(struct options_setting* setting)
 					if (((core.cnow[k] <= (min * scale)) && ((max * scale) == (core.cur_range[k] * scale))) ||
 					    ((core.cnow[k] >= (min * 0.95 * scale)) && ((min * scale) == (core.cur_range[k] * scale))))
 					{
-						if (k < MAX_NUMBER_OF_MAPPING && k >= 0)
-						{
-							strcpy(sr_name, "SR_");
-							if (board->mappings[k].name == NULL)
-								goto err_out;
-							strcat(sr_name, board->mappings[k].name);
-GET_PATH4:
-							if (get_path(sr_path, sr_name, board) != -1)
-							{
-								core.end_point = build_device_linkedlist_smart(&core.head, sr_path, core.head, core.previous_path);
-								strcpy(core.previous_path, sr_path);
-								if (core.end_point == NULL)
-								{
-									output_buffer_printf(&frame, "monitor:failed to build device linkedlist\n");
-									goto err_out;
-								}
-								struct gpio_device *gd = core.end_point;
-								unsigned char data;
-								get_gpiod(gd, &data);
-
-								if (data == 0)
-									set_gpiod(gd, 1);
-								else
-									set_gpiod(gd, 0);
-
-								msleep(2);
-								core.reset_flag = 1; // to force refresh sr_level, if some rails share SR_ pin
-							}
-
-							if (strncmp(sr_name, "SR_", 3) == 0)
-							{
-								strcpy(sr_name, "SRD_");
-								strcat(sr_name, board->mappings[k].name);
-								goto GET_PATH4;
-							}
+						if (sample_toggle_range(&core, k)) {
+							goto err_out;
 						}
 					}
 				}
@@ -2842,27 +2939,26 @@ GET_PATH4:
 				// output_buffer_printf(&frame, "  ");
 				if(core.range_control)
 				{
-					if (strlen(core.groups[k].member_list) < (size_t)(monitor_size(GET_COLUMN) - max_group_length - 42))
+					if (strlen(core.groups[k].member_list) < (size_t)(available_width - max_group_length - 42))
 						output_buffer_printf(&frame, "%s%s\n", core.groups[k].member_list, g_vt_clear_line);
 					else
 					{
-						output_buffer_padding(&frame, core.groups[k].member_list, monitor_size(GET_COLUMN) - max_group_length - 42 - 10);
+						output_buffer_padding(&frame, core.groups[k].member_list, available_width - max_group_length - 42 - 10);
 						output_buffer_printf(&frame, "...%s\n", g_vt_clear_line);
 					}
 				}
 				else
 				{
-					if (strlen(core.groups[k].member_list) < (size_t)(monitor_size(GET_COLUMN) - max_group_length - 30))
+					if (strlen(core.groups[k].member_list) < (size_t)(available_width - max_group_length - 30))
 						output_buffer_printf(&frame, "%s%s\n", core.groups[k].member_list, g_vt_clear_line);
 					else
 					{
-						output_buffer_padding(&frame, core.groups[k].member_list, monitor_size(GET_COLUMN) - max_group_length - 30 - 10);
+						output_buffer_padding(&frame, core.groups[k].member_list, available_width - max_group_length - 30 - 10);
 						output_buffer_printf(&frame, "...%s\n", g_vt_clear_line);
 					}
 				}
 			}
 
-			//output_buffer_printf(&frame, "width: %d \n",monitor_size(GET_COLUMN));
 			output_buffer_printf(&frame, "%s\n", g_vt_clear_line);
 			output_buffer_printf(&frame, "%s", g_vt_default);
 			unsigned long now;
@@ -2885,16 +2981,21 @@ GET_PATH4:
 			if (available_width < 106)
 				output_buffer_printf(&frame, "\n                ");
 
-			if (last_display != 0)
-				output_buffer_printf(&frame, "Display freq: %.2fHz      Total sampling times: %ld%s\n", (1000.0 / interval), times, g_vt_clear_line);
+			output_buffer_printf(&frame, "Display freq: %.2fHz      Total sampling times: %lu%s\n",
+					     interval ? 1000.0 / interval : 0.0, times, g_vt_clear_line);
 		}
+	display_done:
 		output_buffer_flush(&frame);
 
-		if (candisplay == 1 && setting->dump == 1)
+		show_progress = setting->dump && (candisplay || !last_progress || now_display - last_progress >= 1000);
+		if (show_progress)
 		{
-			unsigned long now;
-			get_msecond(&now);
-			printf("Dump data to \"%s\" for %ldms, %ld times, %ld times/sec%s\n", setting->dumpname, now - core.start, times, 1000 / ((now - core.start) / times), g_vt_clear_line);
+			unsigned long elapsed = now_display - core.start;
+			unsigned long sample_rate = elapsed ? (unsigned long)(1000.0 * times / elapsed) : 0;
+
+			last_progress = now_display;
+			printf("Dump data to \"%s\" for %lums, %lu times, %lu times/sec%s\n",
+			       setting->dumpname, elapsed, times, sample_rate, g_vt_clear_line);
 			if (setting->nodisplay == 1)
 				printf("Ctrl-C to exit...%s\n", g_vt_clear_line);
 			printf("%s\n", g_vt_clear_line);
@@ -3020,9 +3121,13 @@ GET_PATH4:
 						fprintf(fptr, "HOT-KEY %d PRESSED: Reset the board from %s\n", hotkey_index, board->boot_modes[input_num].name);
 				}
 
+				sample_release_path(&core);
 				reset(setting);
 				ft4232h_i2c_remove_all(enable_exit_handler);
-				strcpy(core.previous_path, "");
+				for (int i = 0; i < core.num_pacs; i++) {
+					core.pacs[i].configured = 0;
+					core.pacs[i].ready_at = 0;
+				}
 
 				msleep(300); //wait PMIC power on
 
@@ -3048,6 +3153,7 @@ GET_PATH4:
 				break;
 			case 6:
 				printf("\nSimulate pressing the ON/OFF button once shortly%s\n", g_vt_clear_line);
+				sample_release_path(&core);
 				onoff(setting, 500, DONT_INIT);
 				if (setting->dump == 1 && !setting->pmt)
 					fprintf(fptr, "HOT-KEY %d PRESSED: Resume the board\n", hotkey_index);
@@ -3074,6 +3180,7 @@ GET_PATH4:
 					break; // timeout 500ms
 			}
 			setting->ptc_temp = num / 100.0;
+			sample_release_path(&core);
 			ptc_set_current_temperature(setting);
 		}
 
@@ -3088,47 +3195,13 @@ GET_PATH4:
 			{
 				sr_index = lookup_power_index(core.showid_index, (int)ch - 32 + 26);//is the ascii code for letter a
 			}
-			if (sr_index < MAX_NUMBER_OF_MAPPING && sr_index >= 0)
-			{
-				strcpy(sr_name, "SR_");
-				if (board->mappings[sr_index].name == NULL)
-					goto err_out;
-				strcat(sr_name, board->mappings[sr_index].name);
-GET_PATH3:
-				if (get_path(sr_path, sr_name, board) != -1)
-				{
-					core.end_point = build_device_linkedlist_smart(&core.head, sr_path, core.head, core.previous_path);
-					strcpy(core.previous_path, sr_path);
-					if (core.end_point == NULL) {
-						printf("monitor:failed to build device linkedlist\n");
-						goto err_out;
-					}
-					struct gpio_device* gd = core.end_point;
-					unsigned char data;
-					get_gpiod(gd, &data);
-
-					if (data == 0)
-						set_gpiod(gd, 1);
-					else
-						set_gpiod(gd, 0);
-
-					msleep(2);
-					// core.sr_level[sr_index] = (!data == 0) ? 0 : 1;
-					core.reset_flag = 1; //to force refresh sr_level, if some rails share SR_ pin
-				}
-
-				if (strncmp(sr_name, "SR_", 3) == 0)
-				{
-					strcpy(sr_name, "SRD_");
-					strcat(sr_name, board->mappings[sr_index].name);
-					goto GET_PATH3;
-				}
+			if (sr_index >= 0 && sample_toggle_range(&core, sr_index)) {
+				goto err_out;
 			}
 		}
-		// if (!isalpha(ch))
-		// 	msleep(100);
-		printf("%s", g_vt_clear_remain);
-#endif
+		if (candisplay || show_progress) {
+			printf("%s", g_vt_clear_remain);
+		}
 	}
 
 	monitor_terminal_leave();

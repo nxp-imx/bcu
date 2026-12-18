@@ -87,6 +87,19 @@ ________________________________________________________________________________
 
 - imx943evk19a0/imx943evk19b1
 
+## Measuring power sampling throughput
+
+To capture all samples without the live terminal redraw:
+
+```sh
+bcu monitor -board=BOARD_MODEL -nodisplay -dump=capture.csv
+```
+
+The progress line reports accepted samples per second. For a steady-state
+comparison of two builds, use the same board, rails, ranges, and capture
+options; compare the sample counts over the same time span in both CSVs
+(the first column is in milliseconds). `-hz=10` limits the live display to
+about 10 updates per second; it does not limit the sampling rate.
 
 _______________________________________________________________________________________________________
 
@@ -97,4 +110,3 @@ ________________________________________________________________________________
 
 
 _______________________________________________________________________________________________________
-

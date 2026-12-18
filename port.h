@@ -137,6 +137,7 @@ int ft_open_channel(struct ftdi_info* fi, int channel);
 int ft_open_channel_by_id(struct ftdi_info* fi, int channel, char* id);
 int ft_close(struct ftdi_info* ftdi);
 int ft_set_bitmode(struct ftdi_info* ftdi, int mask, int mode);
+/* Return the transferred byte count, or a negative value on failure. */
 int ft_write(struct ftdi_info* ftdi, unsigned char* buffer, int size);
 int ft_read(struct ftdi_info* ftdi, unsigned char* buffer, int size);
 int ft_read_pins(struct ftdi_info* ftdi, unsigned char* pins);

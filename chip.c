@@ -158,34 +158,16 @@ float temp_read(void *pct2075)
 {
 	struct pct2075 *temp = pct2075;
 	struct i2c_device *parent = (void *)temp->temp_dev.device.parent;
-	char addr_plus_write = (temp->addr) << 1;
-	char addr_plus_read = (temp->addr << 1) + 1;
-	int status;
-	unsigned char data_buffer[2] = {0};
-	short data = 0;
+	const unsigned char reg = 0;
+	unsigned char data_buffer[2];
+	short data;
 
-	parent->i2c_start(parent);
-	status = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_TEMP);
-	if (status)
-	{
-		// printf("oh no! no ack received!\n");
+	if (parent->i2c_transfer(parent, temp->addr, &reg, 1, data_buffer, 2)) {
 		return -10;
 	}
-	parent->i2c_write(parent, 0x00, I2C_TYPE_TEMP);
-	parent->i2c_start(parent);
-	parent->i2c_write(parent, addr_plus_read, I2C_TYPE_TEMP);
-	parent->i2c_read(parent, &data_buffer[0], 0, I2C_TYPE_TEMP);
-	parent->i2c_read(parent, &data_buffer[1], 1, I2C_TYPE_TEMP);
-	parent->i2c_stop(parent);
 
 	data = (data_buffer[0] << 8 | data_buffer[1]) >> 5;
-
-	if (data >= 1024)
-		return (float)((data - 2048) / 8.0);
-	else
-		return (float)((data) / 8.0);
-
-	return 0;
+	return (data >= 1024 ? data - 2048 : data) / 8.0f;
 }
 
 int temp_enable(void *pct2075, int enable)
@@ -245,25 +227,8 @@ void *sa56004_create(char *chip_specification, void *parent)
 static int sa56004_read_reg(struct sa56004 *temp, unsigned char reg, unsigned char *value)
 {
 	struct i2c_device *parent = (void *)temp->temp_dev.device.parent;
-	unsigned char addr_plus_write = temp->addr << 1;
-	unsigned char addr_plus_read = (temp->addr << 1) + 1;
 
-	parent->i2c_start(parent);
-	if (parent->i2c_write(parent, addr_plus_write, I2C_TYPE_TEMP) ||
-	    parent->i2c_write(parent, reg, I2C_TYPE_TEMP))
-		goto err;
-	parent->i2c_start(parent);
-	if (parent->i2c_write(parent, addr_plus_read, I2C_TYPE_TEMP))
-		goto err;
-	if (parent->i2c_read(parent, value, 1, I2C_TYPE_TEMP))
-		goto err;
-	parent->i2c_stop(parent);
-	return 0;
-
-err:
-	// release the bus, the segment is shared with the PAC1934 rails
-	parent->i2c_stop(parent);
-	return -10;
+	return parent->i2c_transfer(parent, temp->addr, &reg, 1, value, 1);
 }
 
 static int sa56004_write_reg(struct sa56004 *temp, unsigned char reg, unsigned char value)
@@ -466,16 +431,16 @@ static int i2c_mux_read(void* mux, unsigned char* data_buffer, int is_nack, int 
 {
 	struct i2c_mux* pca = mux;
 	struct i2c_device* parent = (void*)pca->i2c_device.device.parent;
-	parent->i2c_read(parent, data_buffer, is_nack, type);
-	return 0;
+	return parent->i2c_read(parent, data_buffer, is_nack, type);
 }
 
-static int i2c_mux_readn(void* mux, unsigned char* data_buffer, int type, int len)
+static int i2c_mux_transfer(void *mux, int addr, const unsigned char *tx,
+			    int tx_len, unsigned char *rx, int rx_len)
 {
-	struct i2c_mux* pca = mux;
-	struct i2c_device* parent = (void*)pca->i2c_device.device.parent;
-	parent->i2c_readn(parent, data_buffer, type, len);
-	return 0;
+	struct i2c_mux *pca = mux;
+	struct i2c_device *parent = (void *)pca->i2c_device.device.parent;
+
+	return parent->i2c_transfer(parent, addr, tx, tx_len, rx, rx_len);
 }
 
 static int i2c_mux_write(void* mux, unsigned char data, int type)
@@ -489,49 +454,35 @@ static int i2c_mux_start(void* mux)
 {
 	struct i2c_mux* pca = mux;
 	struct i2c_device* parent = (void*)pca->i2c_device.device.parent;
-	parent->i2c_start(parent);
-	return 0;
+	return parent->i2c_start(parent);
 }
 
 static int i2c_mux_stop(void* mux)
 {
 	struct i2c_mux* pca = mux;
 	struct i2c_device* parent = (void*)pca->i2c_device.device.parent;
-	parent->i2c_stop(parent);
-	return 0;
+	return parent->i2c_stop(parent);
 }
 
 static int i2c_mux_set_channel(struct i2c_mux* mux)
 {
 	struct i2c_device* parent = (void*)mux->i2c_device.device.parent;
-	unsigned char addr_plus_write = mux->addr << 1;
 	unsigned char change_channel_cmd;
-	int status;
 
-	if (mux->cmd_base)
-		change_channel_cmd = mux->cmd_base | mux->channel;
-	else
-		change_channel_cmd = 1 << mux->channel;
-
-	parent->i2c_start(parent);
-	status = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_PCA9548);
-	if (status)
-	{
-		printf("oh no! no ack received!\n");
-		if (mux->check_ack)
-		{
-			parent->i2c_stop(parent);
-			return -10;
-		}
+	if (mux->channel < 0 || mux->channel > 7) {
+		return -1;
 	}
-	parent->i2c_write(parent, change_channel_cmd, I2C_TYPE_PCA9548);
-	parent->i2c_stop(parent);
+	if (mux->cmd_base) {
+		change_channel_cmd = mux->cmd_base | mux->channel;
+	} else {
+		change_channel_cmd = 1 << mux->channel;
+	}
 
-	return 0;
+	/* The route becomes active at STOP, before the next device transfer. */
+	return parent->i2c_transfer(parent, mux->addr, &change_channel_cmd, 1, NULL, 0);
 }
 
-static void* i2c_mux_create(char* chip_specification, void* parent,
-			    int cmd_base, int check_ack, int fail_on_select)
+static void* i2c_mux_create(char* chip_specification, void* parent, int cmd_base)
 {
 	struct i2c_mux* mux = calloc(1, sizeof(struct i2c_mux));
 	if (mux == NULL)
@@ -541,17 +492,15 @@ static void* i2c_mux_create(char* chip_specification, void* parent,
 	}
 	mux->i2c_device.device.parent = parent;
 	mux->i2c_device.i2c_read = i2c_mux_read;
-	mux->i2c_device.i2c_readn = i2c_mux_readn;
 	mux->i2c_device.i2c_write = i2c_mux_write;
 	mux->i2c_device.i2c_start = i2c_mux_start;
 	mux->i2c_device.i2c_stop = i2c_mux_stop;
+	mux->i2c_device.i2c_transfer = i2c_mux_transfer;
 	mux->channel = extract_parameter_value(chip_specification, "channel");
 	mux->addr = extract_parameter_value(chip_specification, "addr");
 	mux->cmd_base = cmd_base;
-	mux->check_ack = check_ack;
-	if (i2c_mux_set_channel(mux) && fail_on_select)
-	{
-		printf("pca9847: failed to select channel %d on the mux at 0x%x\n",
+	if (i2c_mux_set_channel(mux)) {
+		printf("i2c mux: failed to select channel %d at 0x%x\n",
 		       mux->channel, mux->addr);
 		free(mux);
 		return NULL;
@@ -561,12 +510,12 @@ static void* i2c_mux_create(char* chip_specification, void* parent,
 
 void* pca9548_create(char* chip_specification, void* parent)
 {
-	return i2c_mux_create(chip_specification, parent, 0, 0, 0);
+	return i2c_mux_create(chip_specification, parent, 0);
 }
 
 void* pca9847_create(char* chip_specification, void* parent)
 {
-	return i2c_mux_create(chip_specification, parent, 0x08, 1, 1);
+	return i2c_mux_create(chip_specification, parent, 0x08);
 }
 
 //////////////////////////pca9847 i2c mux on S32N79RDB//////////////////////////////////
@@ -574,7 +523,16 @@ void* pca9847_s32n79_i2cmux_create(char* chip_specification, void* parent)
 {
 	// get access to the i2c mux via the level translator. Disable EN_RCON_I2C
 	struct gpio_expander* pcal = pcal9555a_create("pcal9555a{addr=0x25;port=0;pin_bitmask=0x0C;opendrain=0}", parent);
-	pcal->gpio_device.gpio_write(&pcal->gpio_device, 0x04);
+	int status;
+
+	if (!pcal) {
+		return NULL;
+	}
+	status = pcal->gpio_device.gpio_write(&pcal->gpio_device, 0x04);
+	free(pcal);
+	if (status) {
+		return NULL;
+	}
 	msleep(100); // stabilize the line
 
 	return pca9847_create(chip_specification, parent);
@@ -662,6 +620,10 @@ int ft4232h_eeprom_erase(void* ft_eeprom)
 }
 
 ////////////////////////////////ft4232H///////////////////////////////////
+static int mpsse_read_exact(struct ftdi_info *ftdi, unsigned char *data, int len);
+static int ft4232h_i2c_transfer(void *ft4232h, int addr, const unsigned char *tx,
+				int tx_len, unsigned char *rx, int rx_len);
+
 void* ft4232h_i2c_create(char* chip_specification, void* parent)
 {
 	struct ft4232h* ft = malloc(sizeof(struct ft4232h));
@@ -672,10 +634,10 @@ void* ft4232h_i2c_create(char* chip_specification, void* parent)
 	}
 	ft->i2c_device.device.parent = parent;
 	ft->i2c_device.i2c_read = ft4232h_i2c_read;
-	ft->i2c_device.i2c_readn = ft4232h_i2c_readn;
 	ft->i2c_device.i2c_write = ft4232h_i2c_write;
 	ft->i2c_device.i2c_start = ft4232h_i2c_start;
 	ft->i2c_device.i2c_stop = ft4232h_i2c_stop;
+	ft->i2c_device.i2c_transfer = ft4232h_i2c_transfer;
 	ft->i2c_device.device.free = ft4232h_i2c_free;
 	ft->i2c_device.frequency_khz = extract_parameter_value(chip_specification, "frequency");
 	ft->channel = extract_parameter_value(chip_specification, "channel");
@@ -790,9 +752,9 @@ int ft4232h_i2c_read(void* ft4232h, unsigned char* data_buffer, int is_nack, int
 	else
 		buffer[i++] = 0x00;// MSB zero means ACK
 	ftStatus = ft_write(ft->ftdi_info, buffer, i); //Send off the commands
-	if (ftStatus < 0) return ftStatus;
-	ftStatus = ft_read(ft->ftdi_info, in_buffer, 1); //Read one byte
-	if (ftStatus < 0) return ftStatus;
+	if (ftStatus != i || mpsse_read_exact(ft->ftdi_info, in_buffer, 1)) {
+		return -1;
+	}
 	*data_buffer = in_buffer[0];
 
 #ifdef _WIN32
@@ -804,178 +766,180 @@ int ft4232h_i2c_read(void* ft4232h, unsigned char* data_buffer, int is_nack, int
 
 }
 
-int ft4232h_i2c_readn(void* ft4232h, unsigned char* data_buffer, int type, int len)
+enum {
+	MPSSE_START_IDLE = 40,
+	MPSSE_START_HOLD = 20,
+	MPSSE_STOP_HOLD = 25,
+	MPSSE_START_SIZE = 3 * (MPSSE_START_IDLE + MPSSE_START_HOLD + 1),
+	MPSSE_STOP_SIZE = 9 * MPSSE_STOP_HOLD,
+	MPSSE_WRITE_SIZE = 14,
+	MPSSE_READ_SIZE = 11,
+};
+
+static unsigned char *mpsse_pins(const struct ft4232h *ft, unsigned char *out,
+				unsigned char value, unsigned char direction, int count)
 {
-	struct ft4232h* ft = ft4232h;
-	unsigned char buffer[MAX_FTDI_BUFFER_SIZE] = {0};
-	unsigned char in_buffer[MAX_FTDI_BUFFER_SIZE] = {0};
-	int i = 0, ftStatus = 0, j;
+	while (count-- > 0) {
+		*out++ = MPSSE_CMD_SET_DATA_BITS_LOWBYTE;
+		*out++ = value | ft->val_bitmask;
+		*out++ = direction | ft->dir_bitmask;
+	}
+	return out;
+}
+
+static unsigned char *mpsse_i2c_start(const struct ft4232h *ft, unsigned char *out)
+{
+	out = mpsse_pins(ft, out, VALUE_SCLHIGH_SDAHIGH, DIRECTION_SCLOUT_SDAOUT,
+			 MPSSE_START_IDLE);
+	out = mpsse_pins(ft, out, VALUE_SCLHIGH_SDALOW, DIRECTION_SCLOUT_SDAOUT,
+			 MPSSE_START_HOLD);
+	return mpsse_pins(ft, out, VALUE_SCLLOW_SDALOW, DIRECTION_SCLOUT_SDAOUT, 1);
+}
+
+static unsigned char *mpsse_i2c_stop(const struct ft4232h *ft, unsigned char *out)
+{
+	out = mpsse_pins(ft, out, VALUE_SCLLOW_SDALOW, DIRECTION_SCLOUT_SDAOUT, MPSSE_STOP_HOLD);
+	out = mpsse_pins(ft, out, VALUE_SCLHIGH_SDALOW, DIRECTION_SCLOUT_SDAOUT, MPSSE_STOP_HOLD);
+	return mpsse_pins(ft, out, VALUE_SCLHIGH_SDAHIGH, DIRECTION_SCLOUT_SDAOUT,
+			  MPSSE_STOP_HOLD);
+}
+
+static unsigned char *mpsse_i2c_write_byte(const struct ft4232h *ft,
+					  unsigned char *out, unsigned char data)
+{
+	out = mpsse_pins(ft, out, VALUE_SCLLOW_SDALOW, DIRECTION_SCLOUT_SDAOUT, 1);
+	*out++ = MPSSE_CMD_DATA_OUT_BITS_NEG_EDGE;
+	*out++ = DATA_SIZE_8BITS;
+	*out++ = data;
+
+	/* Release SDA to sample the slave's ACK. */
+	out = mpsse_pins(ft, out, VALUE_SCLLOW_SDALOW, DIRECTION_SCLOUT_SDAIN, 1);
+	*out++ = MPSSE_CMD_DATA_IN_BITS_POS_EDGE;
+	*out++ = DATA_SIZE_1BIT;
+	return mpsse_pins(ft, out, VALUE_SCLLOW_SDAHIGH, DIRECTION_SCLOUT_SDAOUT, 1);
+}
+
+static unsigned char *mpsse_i2c_read_byte(const struct ft4232h *ft,
+					 unsigned char *out, int nack)
+{
+	out = mpsse_pins(ft, out, VALUE_SCLLOW_SDALOW, DIRECTION_SCLOUT_SDAIN, 1);
+	*out++ = MPSSE_CMD_DATA_IN_BITS_POS_EDGE;
+	*out++ = DATA_SIZE_8BITS;
+	out = mpsse_pins(ft, out, VALUE_SCLLOW_SDALOW, DIRECTION_SCLOUT_SDAOUT, 1);
+	*out++ = MPSSE_CMD_DATA_OUT_BITS_NEG_EDGE;
+	*out++ = DATA_SIZE_1BIT;
+	*out++ = nack ? 0xFF : 0x00;
+	return out;
+}
+
+static int mpsse_read_exact(struct ftdi_info *ftdi, unsigned char *data, int len)
+{
+	int empty_reads = 0;
+
+	/* libftdi can return early on a status-only USB packet. */
+	while (len > 0) {
+		int n = ft_read(ftdi, data, len);
+
+		if (n < 0 || (n == 0 && ++empty_reads == 4)) {
+			return -1;
+		}
+		if (n > 0) {
+			data += n;
+			len -= n;
+			empty_reads = 0;
+		}
+	}
+	return 0;
+}
+
+static int ft4232h_i2c_transfer(void *ft4232h, int addr, const unsigned char *tx,
+				int tx_len, unsigned char *rx, int rx_len)
+{
+	enum { MAX_TX = 2, MAX_RX = 32 };
+	struct ft4232h *ft = ft4232h;
+	unsigned char commands[2 * MPSSE_START_SIZE + MPSSE_STOP_SIZE +
+			       (MAX_TX + 2) * MPSSE_WRITE_SIZE + MAX_RX * MPSSE_READ_SIZE + 2];
+	unsigned char response[MAX_TX + 2 + MAX_RX + 1];
+	unsigned char *end = commands;
+	int ack_count;
+	int len;
+
+	if (addr < 0 || addr > 0x7f || !tx || tx_len < 1 || tx_len > MAX_TX ||
+	    rx_len < 0 || rx_len > MAX_RX || (rx_len && !rx)) {
+		return -1;
+	}
+	end = mpsse_i2c_start(ft, end);
+	end = mpsse_i2c_write_byte(ft, end, addr << 1);
+	for (int i = 0; i < tx_len; i++) {
+		end = mpsse_i2c_write_byte(ft, end, tx[i]);
+	}
+	ack_count = 1 + tx_len;
+	if (rx_len) {
+		end = mpsse_i2c_start(ft, end);
+		end = mpsse_i2c_write_byte(ft, end, (addr << 1) | 1);
+		ack_count++;
+		for (int i = 0; i < rx_len; i++) {
+			end = mpsse_i2c_read_byte(ft, end, i + 1 == rx_len);
+		}
+	}
+	end = mpsse_i2c_stop(ft, end);
+	/* This last response byte confirms STOP actually executed on the bus. */
+	*end++ = MPSSE_CMD_GET_DATA_BITS_LOWBYTE;
+	*end++ = MPSSE_CMD_SEND_IMMEDIATE;
+	len = (int)(end - commands);
+	if (ft_write(ft->ftdi_info, commands, len) != len ||
+	    mpsse_read_exact(ft->ftdi_info, response, ack_count + rx_len + 1)) {
+		ft_clear_buffer(ft->ftdi_info);
+		return -1;
+	}
+	for (int i = 0; i < ack_count; i++) {
+		if (response[i] & 1) {
+			return -1;
+		}
+	}
+	if (rx_len) {
+		memcpy(rx, response + ack_count, rx_len);
+	}
+	return 0;
+}
+
+int ft4232h_i2c_write(void *ft4232h, unsigned char data, int type)
+{
+	struct ft4232h *ft = ft4232h;
+	unsigned char buffer[MPSSE_WRITE_SIZE + 1], ack;
+	unsigned char *end = mpsse_i2c_write_byte(ft, buffer, data);
+	int len;
 
 	(void)type;
-// #ifdef _WIN32
-// 	if (type == I2C_TYPE_GPIO)
-// #endif
-// 		ft_clear_buffer(ft->ftdi_info);
-
-	for (j = 0; j < len; j++)
-	{
-		buffer[i++] = MPSSE_CMD_SET_DATA_BITS_LOWBYTE;
-		buffer[i++] = VALUE_SCLLOW_SDALOW | ft->val_bitmask;
-		buffer[i++] = DIRECTION_SCLOUT_SDAIN | ft->dir_bitmask;
-
-		buffer[i++] = MPSSE_CMD_DATA_IN_BITS_POS_EDGE;
-		buffer[i++] = DATA_SIZE_8BITS;
-
-		buffer[i++] = MPSSE_CMD_SEND_IMMEDIATE;
-
-		buffer[i++] = MPSSE_CMD_SET_DATA_BITS_LOWBYTE;
-		buffer[i++] = VALUE_SCLLOW_SDALOW | ft->val_bitmask;
-		buffer[i++] = DIRECTION_SCLOUT_SDAOUT | ft->dir_bitmask;
-
-		buffer[i++] = MPSSE_CMD_DATA_OUT_BITS_NEG_EDGE;
-		buffer[i++] = 0;// 0 means send one bit
-		if (j < len - 1)
-			buffer[i++] = 0x00;// MSB zero means ACK
-		else
-			buffer[i++] = 0xFF;// MSB zero means ACK
+	*end++ = MPSSE_CMD_SEND_IMMEDIATE;
+	len = (int)(end - buffer);
+	if (ft_write(ft->ftdi_info, buffer, len) != len ||
+	    mpsse_read_exact(ft->ftdi_info, &ack, 1) || (ack & 1)) {
+		return -1;
 	}
-
-	ftStatus = ft_write(ft->ftdi_info, buffer, i); //Send off the commands
-	if (ftStatus < 0)
-		return ftStatus;
-	us_sleep(500);
-	ftStatus = ft_read(ft->ftdi_info, in_buffer, len); //Read one byte
-	if (ftStatus < 0)
-		return ftStatus;
-	memcpy(data_buffer, in_buffer, len);
-
 #ifdef _WIN32
 	if (type == I2C_TYPE_GPIO)
 #endif
 		ft_clear_buffer(ft->ftdi_info);
-
-	return 0;
-
-}
-
-int ft4232h_i2c_write(void* ft4232h, unsigned char data, int type)
-{
-	struct ft4232h* ft = ft4232h;
-	unsigned char buffer[MAX_FTDI_BUFFER_SIZE];
-	unsigned char in_buffer[MAX_FTDI_BUFFER_SIZE];
-	int i = 0, ftStatus = 0;
-
-	(void)type;
-	buffer[i++] = MPSSE_CMD_SET_DATA_BITS_LOWBYTE; //Command to set directions of lower 8 pins and force value on bits set as output
-	buffer[i++] = VALUE_SCLLOW_SDALOW | ft->val_bitmask;
-	buffer[i++] = DIRECTION_SCLOUT_SDAOUT | ft->dir_bitmask;
-
-
-	/* Command to write 8bits */
-	buffer[i++] = MPSSE_CMD_DATA_OUT_BITS_NEG_EDGE;/* MPSSE command */
-	buffer[i++] = DATA_SIZE_8BITS;
-	buffer[i++] = data;
-
-	/* Set SDA to input mode before reading ACK bit */
-	buffer[i++] = MPSSE_CMD_SET_DATA_BITS_LOWBYTE;/* MPSSE command */
-	buffer[i++] = VALUE_SCLLOW_SDALOW | ft->val_bitmask; /*Value*/
-	buffer[i++] = DIRECTION_SCLOUT_SDAIN | ft->dir_bitmask; /*Direction*/
-
-	/* Command to get ACK bit */
-	buffer[i++] = MPSSE_CMD_DATA_IN_BITS_POS_EDGE;/* MPSSE command */
-	buffer[i++] = DATA_SIZE_1BIT; /*Read only one bit */
-
-	/*Command MPSSE to send data to PC immediately */
-	buffer[i++] = MPSSE_CMD_SEND_IMMEDIATE;
-
-	/*set direction*/
-	buffer[i++] = MPSSE_CMD_SET_DATA_BITS_LOWBYTE;/* MPSSE command */
-	buffer[i++] = VALUE_SCLLOW_SDAHIGH | ft->val_bitmask; /*Value*/
-	buffer[i++] = DIRECTION_SCLOUT_SDAOUT | ft->dir_bitmask; /*Direction*/
-	ftStatus = ft_write(ft->ftdi_info, buffer, i); //Send off the commands
-	if (ftStatus < 0) return ftStatus;
-	ftStatus = ft_read(ft->ftdi_info, in_buffer, 1);
-	if (ftStatus < 0) return ftStatus;
-
-	if (((in_buffer[0] & 0x1) != 0)) //Check ACK bit 0 on data byte read out
-	{
-		// printf("can't get the ACK bit after write\n");
-		return -1; /*Error, can't get the ACK bit */
-	}
-
-#ifdef _WIN32
-	if (type == I2C_TYPE_GPIO)
-#endif
-		ft_clear_buffer(ft->ftdi_info);
-
 	return 0;
 }
 
-int ft4232h_i2c_start(void* ft4232h)
+int ft4232h_i2c_start(void *ft4232h)
 {
-	struct ft4232h* ft = ft4232h;
-	unsigned char buffer[MAX_FTDI_BUFFER_SIZE];
-	int i = 0, ftStatus = 0;
-	for (int j = 0; j < 40; j++)
-	{
-		buffer[i++] = MPSSE_CMD_SET_DATA_BITS_LOWBYTE;
-		buffer[i++] = VALUE_SCLHIGH_SDAHIGH | ft->val_bitmask;
-		buffer[i++] = DIRECTION_SCLOUT_SDAOUT | ft->dir_bitmask;
-	}
+	struct ft4232h *ft = ft4232h;
+	unsigned char buffer[MPSSE_START_SIZE];
+	int len = (int)(mpsse_i2c_start(ft, buffer) - buffer);
 
-	for (int j = 0; j < 20; j++)
-	{
-		buffer[i++] = MPSSE_CMD_SET_DATA_BITS_LOWBYTE;
-		buffer[i++] = VALUE_SCLHIGH_SDALOW | ft->val_bitmask;
-		buffer[i++] = DIRECTION_SCLOUT_SDAOUT | ft->dir_bitmask;
-	}
-
-	buffer[i++] = MPSSE_CMD_SET_DATA_BITS_LOWBYTE;
-	buffer[i++] = VALUE_SCLLOW_SDALOW | ft->val_bitmask;
-	buffer[i++] = DIRECTION_SCLOUT_SDAOUT | ft->dir_bitmask;
-
-	ftStatus = ft_write(ft->ftdi_info, buffer, i); //Send off the commands
-	if (ftStatus < 0)
-		return ftStatus;
-
-	return 0;
+	return ft_write(ft->ftdi_info, buffer, len) == len ? 0 : -1;
 }
 
-int ft4232h_i2c_stop(void* ft4232h)
+int ft4232h_i2c_stop(void *ft4232h)
 {
-	struct ft4232h* ft = ft4232h;
-	unsigned char buffer[MAX_FTDI_BUFFER_SIZE];
-	int i = 0, ftStatus = 0;
+	struct ft4232h *ft = ft4232h;
+	unsigned char buffer[MPSSE_STOP_SIZE];
+	int len = (int)(mpsse_i2c_stop(ft, buffer) - buffer);
 
-	/* SCL low, SDA low */
-	for (int j = 0; j < 25; j++)
-	{
-		buffer[i++] = MPSSE_CMD_SET_DATA_BITS_LOWBYTE;
-		buffer[i++] = VALUE_SCLLOW_SDALOW | ft->val_bitmask;
-		buffer[i++] = DIRECTION_SCLOUT_SDAOUT | ft->dir_bitmask;
-	}
-	/* SCL high, SDA low */
-	for (int j = 0; j < 25; j++)
-	{
-		buffer[i++] = MPSSE_CMD_SET_DATA_BITS_LOWBYTE;
-		buffer[i++] = VALUE_SCLHIGH_SDALOW | ft->val_bitmask;
-		buffer[i++] = DIRECTION_SCLOUT_SDAOUT | ft->dir_bitmask;
-	}
-	/* SCL high, SDA high */
-	for (int j = 0; j < 25; j++)
-	{
-		buffer[i++] = MPSSE_CMD_SET_DATA_BITS_LOWBYTE;
-		buffer[i++] = VALUE_SCLHIGH_SDAHIGH | ft->val_bitmask;
-		buffer[i++] = DIRECTION_SCLOUT_SDAOUT | ft->dir_bitmask;
-	}
-	//buffer[i++]=0x80;
-	//buffer[i++]=0x00;
-	//buffer[i++]=0x10; /* Tristate the SCL & SDA pins */
-	ftStatus = ft_write(ft->ftdi_info, buffer, i); //Send off the commands
-	if (ftStatus < 0)
-		return ftStatus;
-
-	return 0;
+	return ft_write(ft->ftdi_info, buffer, len) == len ? 0 : -1;
 }
 
 int ft4232h_i2c_init(struct ft4232h* ft)
@@ -1161,7 +1125,7 @@ int ft4232h_gpio_free(void* ft4232h)
 ////////////////////////////////PAC1934///////////////////////////////////
 void* pac1934_create(char* chip_specification, void* parent)
 {
-	struct pac1934* pac = (struct pac1934*)malloc(sizeof(struct pac1934));
+	struct pac1934* pac = calloc(1, sizeof(*pac));
 	if (pac == NULL)
 	{
 		printf("malloc failed\n");
@@ -1274,21 +1238,11 @@ int pac1934_write_bipolar(void* pac1934, int value)
 {
 	struct pac1934* pac = pac1934;
 	struct i2c_device* parent = (void*)pac->power_device.device.parent;
-	char addr_plus_write = (pac->addr) << 1;
+	const unsigned char cmd[] = {PAC1934_REG_NEG_PWR_ADDR, value ? 0xF0 : 0x00};
 
-	parent->i2c_start(parent);
-	if(parent->i2c_write(parent, addr_plus_write, I2C_TYPE_PAC1934))
-	{
-		printf("pac1934_write_bipolar: pac 1934 failure get ack, addr: 0x%x\n", pac->addr);
-		parent->i2c_stop(parent);
+	if (parent->i2c_transfer(parent, pac->addr, cmd, sizeof(cmd), NULL, 0)) {
 		return -1;
-	};
-	parent->i2c_write(parent, PAC1934_REG_NEG_PWR_ADDR, I2C_TYPE_PAC1934);
-	if (value)
-		parent->i2c_write(parent, 0xF0, I2C_TYPE_PAC1934);
-	else
-		parent->i2c_write(parent, 0x00, I2C_TYPE_PAC1934);
-	parent->i2c_stop(parent);
+	}
 
 	pac->bipolar = value;
 
@@ -1299,21 +1253,11 @@ int pac1934_write_no_skip(void* pac1934, int value)
 {
 	struct pac1934* pac = pac1934;
 	struct i2c_device* parent = (void*)pac->power_device.device.parent;
-	char addr_plus_write = (pac->addr) << 1;
+	const unsigned char cmd[] = {PAC1934_REG_CHANNEL_DIS_AND_SMBUS_ADDR, value ? 0x02 : 0x00};
 
-	parent->i2c_start(parent);
-	if(parent->i2c_write(parent, addr_plus_write, I2C_TYPE_PAC1934))
-	{
-		printf("pac1934_write_no_skip: pac 1934 failure get ack, addr: 0x%x\n", pac->addr);
-		parent->i2c_stop(parent);
+	if (parent->i2c_transfer(parent, pac->addr, cmd, sizeof(cmd), NULL, 0)) {
 		return -1;
-	};
-	parent->i2c_write(parent, PAC1934_REG_CHANNEL_DIS_AND_SMBUS_ADDR, I2C_TYPE_PAC1934);
-	if (value)
-		parent->i2c_write(parent, 0x02, I2C_TYPE_PAC1934);
-	else
-		parent->i2c_write(parent, 0x00, I2C_TYPE_PAC1934);
-	parent->i2c_stop(parent);
+	}
 
 	pac->no_skip = value;
 
@@ -1324,20 +1268,9 @@ int pac1934_snapshot(void* pac1934)
 {
 	struct pac1934* pac = pac1934;
 	struct i2c_device* parent = (void*)pac->power_device.device.parent;
-	char addr_plus_write = (pac->addr) << 1;
+	const unsigned char refresh = 0;
 
-	//refresh the powerister
-	parent->i2c_start(parent);
-	if(parent->i2c_write(parent, addr_plus_write, I2C_TYPE_PAC1934))
-	{
-		printf("pac1934_snapshot: pac 1934 failure get ack, addr: 0x%x\n", pac->addr);
-		parent->i2c_stop(parent);
-		return -1;
-	};
-	parent->i2c_write(parent, 0x00, I2C_TYPE_PAC1934); //refresh;
-	parent->i2c_stop(parent);
-
-	return 0;
+	return parent->i2c_transfer(parent, pac->addr, &refresh, 1, NULL, 0);
 }
 
 double pac1934_reg2current(unsigned int reg, unsigned char complement)
@@ -1358,59 +1291,23 @@ int pac1934_get_data(void* pac1934, struct pac193x_reg_data* pac_reg)
 {
 	struct pac1934* pac = pac1934;
 	struct i2c_device* parent = (void*)pac->power_device.device.parent;
-	char addr_plus_write = (pac->addr) << 1;
-	char addr_plus_read = (pac->addr << 1) + 1;
-	// unsigned char ctrl[12];
-	#define DATA_LEN 17
-	unsigned char data[DATA_LEN] = {0};
-	unsigned char start_read_reg_base;
+	const unsigned char reg = pac->hwfilter ? PAC1934_REG_VBUS1_AVG_ADDR :
+						PAC1934_REG_VBUS1_ADDR;
+	/* Four VBUS registers followed by four VSENSE registers, MSB first. */
+	unsigned char data[4 * MAX_PAC193X_CHANNELS];
+	int status = parent->i2c_transfer(parent, pac->addr, &reg, 1, data, sizeof(data));
 
-	int status = 0;
-
-	if (pac->hwfilter)
-		start_read_reg_base = PAC1934_REG_VBUS1_AVG_ADDR;
-	else
-		start_read_reg_base = PAC1934_REG_VBUS1_ADDR;
-
-	parent->i2c_start(parent);
-	status = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_PAC1934);
-	if (status < 0)
-	{
-		parent->i2c_stop(parent);
+	if (status) {
 		return status;
 	}
-	parent->i2c_write(parent, start_read_reg_base, I2C_TYPE_PAC1934); //start get data;
-	parent->i2c_start(parent);
-	parent->i2c_write(parent, addr_plus_read, I2C_TYPE_PAC1934);
-	// for(k = 0; k < DATA_LEN - 1; k++)
-	// 	parent->i2c_read(parent, &data[k], 0, I2C_TYPE_PAC1934);
-	// parent->i2c_read(parent, &data[DATA_LEN - 1], 1, I2C_TYPE_PAC1934);
-	parent->i2c_readn(parent, data, I2C_TYPE_PAC1934, DATA_LEN);
-	parent->i2c_stop(parent);
+	for (int i = 0; i < MAX_PAC193X_CHANNELS; i++) {
+		int v = 2 * i;
+		int s = v + 2 * MAX_PAC193X_CHANNELS;
 
-	// for(k=0; k<12; k++)
-	// 	printf("ctrl[%d]=0x%x\n", k, ctrl[k]);
-	// for(k=0; k<76; k++)
-	// 	printf("data[%d]=0x%x\n", k, data[k]);
-
-	// printf("voltage %d: %f\n", 1, ((double)(((data[0] << 8) + data[1]) * 32)) / (65535));
-	// printf("voltage %d: %f\n", 2, ((double)(((data[2] << 8) + data[3]) * 32)) / (65535));
-	// printf("voltage %d: %f\n", 3, ((double)(((data[4] << 8) + data[5]) * 32)) / (65535));
-	// printf("voltage %d: %f\n", 4, ((double)(((data[6] << 8) + data[7]) * 32)) / (65535));
-	/* Vsource = 32V * VBUS / 2^16 for unipolar VBUS measurements */
-	pac_reg->vbus[0] = ((double)(((data[0] << 8) + data[1]) * 32)) / (65536);
-	pac_reg->vbus[1] = ((double)(((data[2] << 8) + data[3]) * 32)) / (65536);
-	pac_reg->vbus[2] = ((double)(((data[4] << 8) + data[5]) * 32)) / (65536);
-	pac_reg->vbus[3] = ((double)(((data[6] << 8) + data[7]) * 32)) / (65536);
-
-	// printf("current %d: %f\n", 1, (((double)(((data[8] << 8) + data[9]) * 1)) / (65535)) * 100000);
-	// printf("current %d: %f\n", 2, (((double)(((data[10] << 8) + data[11]) * 1)) / (65535)) * 100000);
-	// printf("current %d: %f\n", 3, (((double)(((data[12] << 8) + data[13]) * 1)) / (65535)) * 100000);
-	// printf("current %d: %f\n", 4, (((double)(((data[14] << 8) + data[15]) * 1)) / (65535)) * 100000);
-	pac_reg->vsense[0] = pac1934_reg2current((data[8] << 8) + data[9], pac->bipolar);
-	pac_reg->vsense[1] = pac1934_reg2current((data[10] << 8) + data[11], pac->bipolar);
-	pac_reg->vsense[2] = pac1934_reg2current((data[12] << 8) + data[13], pac->bipolar);
-	pac_reg->vsense[3] = pac1934_reg2current((data[14] << 8) + data[15], pac->bipolar);
+		/* Vsource = 32V * VBUS / 2^16 for unipolar VBUS measurements. */
+		pac_reg->vbus[i] = ((data[v] << 8) | data[v + 1]) * (32.0 / 65536.0);
+		pac_reg->vsense[i] = pac1934_reg2current((data[s] << 8) | data[s + 1], pac->bipolar);
+	}
 
 	return 0;
 }

@@ -11,3 +11,8 @@ CFLAGS='-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer' \
 
 The runner builds in a temporary directory, does not overwrite the BCU
 binary or version header, and does not open USB devices or board hardware.
+
+Power-monitor tests use a simulated clock and device routes to exercise
+refresh timing, shared sense-resistor controls, hidden alternate channels,
+and frame rejection on I/O errors. The FTDI tests inspect the actual MPSSE
+command bytes and simulate ACKs and short reads without opening a device.

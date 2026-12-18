@@ -54,10 +54,12 @@ struct device {
 struct i2c_device {
 	struct device device;
 	int (*i2c_read)(void*, unsigned char*, int, int); //Read one byte, give ack/nack
-	int (*i2c_readn)(void*, unsigned char*, int, int); //Read n bytes, give ack/nack
 	int (*i2c_write)(void*, unsigned char, int); //Write one byte, check ack/nack
 	int (*i2c_start)(void*);
 	int (*i2c_stop)(void*); //sending Start/Stop Condition
+	/* Register/command write, optionally followed by a repeated-start read. */
+	int (*i2c_transfer)(void *bus, int addr, const unsigned char *tx, int tx_len,
+			    unsigned char *rx, int rx_len);
 	int frequency_khz; // frequency in KHz of the SCL line; ensure compatibility over a wide range of used devices
 };
 
@@ -172,7 +174,6 @@ struct i2c_mux {
 	int channel; //indicate which i2c channel to choose
 	int addr;
 	int cmd_base;
-	int check_ack;
 };
 void* pca9548_create(char* chip_specification, void* parent);
 void* pca9847_create(char* chip_specification, void* parent);
@@ -198,7 +199,6 @@ struct ft4232h {
 	int isinit;
 };
 int ft4232h_i2c_read(void* ft4232h, unsigned char* data_buffer, int is_nack, int type);
-int ft4232h_i2c_readn(void* ft4232h, unsigned char* data_buffer, int type, int len);
 int ft4232h_i2c_write(void* ft4232h, unsigned char data, int type);
 int ft4232h_i2c_start(void* f2232h);
 int ft4232h_i2c_stop(void* ft4232h);
@@ -231,6 +231,7 @@ int ft4232h_gpio_free(void* ft4232h);
 #define PAC1934_REG_VBUS1_AVG_ADDR 0x0F
 #define PAC1934_REG_NEG_PWR_ADDR 0x1D
 #define PAC1934_REG_CHANNEL_DIS_AND_SMBUS_ADDR 0x1C
+#define PAC1934_REFRESH_DELAY_US 1000 /* DS20005850, REFRESH command timing */
 
 struct pac1934 {
 	struct power_device power_device;
