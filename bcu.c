@@ -1674,6 +1674,7 @@ static int eeprom(struct options_setting* setting)
 				break;
 			case PARSER_EEPROM_ERASE:
 				bcu_ftdi_eeprom_erase(eeprom);
+				break;
 			default:
 				break;
 			}
