@@ -48,7 +48,7 @@ jobs:
             --env CI_BUILD_VERSION --env DEBIAN_FRONTEND=noninteractive --env TZ=UTC \
             ubuntu:24.04 bash -euc '
               apt-get update
-              apt-get install -y libyaml-dev libftdi1-dev libusb-1.0-0-dev libncurses-dev cmake build-essential pkg-config git
+              apt-get install -y libyaml-dev libftdi1-dev libusb-1.0-0-dev cmake build-essential pkg-config git
               git config --global --add safe.directory /workspace
               cmake -S . -B build
               cmake --build build --parallel
@@ -98,7 +98,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libyaml-dev libftdi1-dev libusb-1.0-0-dev libncurses-dev pkg-config
+          sudo apt-get install -y libyaml-dev libftdi1-dev libusb-1.0-0-dev pkg-config
 
       - name: Run regression tests
         run: python3 tests/run_tests.py

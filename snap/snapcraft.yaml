@@ -65,7 +65,6 @@ parts:
       - libftdi1-dev
       - libusb-1.0-0-dev
       - libyaml-dev
-      - libncurses-dev
       - pkg-config
     override-pull: |
       set -eu

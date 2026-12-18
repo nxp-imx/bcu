@@ -40,7 +40,6 @@
 #if defined(linux) || defined(__APPLE__)
 #include <unistd.h>
 #include <sys/ioctl.h>
-#include <curses.h>
 #include "ftdi.h"
 #endif
 
