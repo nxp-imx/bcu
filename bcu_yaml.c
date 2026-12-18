@@ -222,7 +222,6 @@ int updateRsense(struct board_info* board, char* rail_name, char* rs1, char* rs2
 int replace_str(char* path, char* source, char* dest)
 {
 	char buffer[FILE_MAX_LENGTH];
-	int fp_start = 0;
 	int fp_end = 0;
 	int buffer_length = 0;
 	int move_length = 0;
@@ -254,10 +253,9 @@ int replace_str(char* path, char* source, char* dest)
 #else
 					fseek(fp, -(move_length + 1), SEEK_CUR);
 #endif
-					fp_start = ftell(fp);
 					if (strlen(source) >= strlen(dest))
 					{
-						for(int i = 0; i < strlen(source); i++)
+						for(size_t i = 0; i < strlen(source); i++)
 						{
 							if(i < strlen(dest))
 								fputc(dest[i], fp);
@@ -265,7 +263,7 @@ int replace_str(char* path, char* source, char* dest)
 								fputc(' ', fp);
 						}
 					} else {
-						for(int i = 0; i < strlen(dest); i++)
+						for(size_t i = 0; i < strlen(dest); i++)
 						{
 							fputc(dest[i], fp);
 						}
@@ -308,7 +306,6 @@ int readConf(char* boardname, struct options_setting* setting)
 	*/
 	int state = 0;
 	char* tk;
-	int i = -1;
 	int now_status = -1;
 	struct board_info* now_board;
 	char now_rail[MAX_MAPPING_NAME_LENGTH];
@@ -325,7 +322,7 @@ int readConf(char* boardname, struct options_setting* setting)
 		case YAML_KEY_TOKEN: state = 0; break;
 		case YAML_VALUE_TOKEN: state = 1; break;
 		case YAML_SCALAR_TOKEN:
-			tk = token.data.scalar.value;
+			tk = (char *)token.data.scalar.value;
 
 			if (state == 0)
 			{
@@ -469,6 +466,8 @@ int readConf(char* boardname, struct options_setting* setting)
 					break;
 				}
 			}
+			break;
+		default:
 			break;
 		}
 		if (token.type != YAML_STREAM_END_TOKEN)
