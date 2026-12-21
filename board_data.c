@@ -38,6 +38,7 @@ enum yaml_node_type {
 struct named_ptr {
 	char *name;
 	void *ptr;
+	size_t count;
 };
 
 struct name_table {
@@ -332,17 +333,104 @@ static int parse_signed(const char *text, long *value)
 	return 0;
 }
 
-static int table_add(struct name_table *table, char *name, void *ptr)
+/* Make the zeroed allocation table-owned before its members are populated. */
+static void *table_calloc(struct name_table *table, const char *name,
+			  size_t count, size_t size)
 {
-	struct named_ptr *items = realloc(
-		table->items, (table->count + 1) * sizeof(*table->items));
+	struct named_ptr *items;
+	void *ptr = calloc(count, size);
+	char *key;
+
+	if (ptr == NULL)
+		return NULL;
+	key = xstrdup(name);
+	if (key == NULL)
+		goto free_ptr;
+	items = realloc(table->items, (table->count + 1) * sizeof(*items));
 	if (items == NULL)
-		return -1;
+		goto free_key;
 	table->items = items;
-	table->items[table->count].name = name;
+	table->items[table->count].name = key;
 	table->items[table->count].ptr = ptr;
+	table->items[table->count].count = count;
 	table->count++;
-	return 0;
+	return ptr;
+
+free_key:
+	free(key);
+free_ptr:
+	free(ptr);
+	return NULL;
+}
+
+static void table_clear(struct name_table *table,
+			void (*free_members)(void *ptr, size_t count))
+{
+	for (size_t i = 0; i < table->count; i++) {
+		struct named_ptr *item = &table->items[i];
+
+		if (free_members != NULL)
+			free_members(item->ptr, item->count);
+		free(item->ptr);
+		free(item->name);
+	}
+	free(table->items);
+	table->items = NULL;
+	table->count = 0;
+}
+
+static void free_mapping_members(void *ptr, size_t count)
+{
+	struct mapping *mappings = ptr;
+
+	for (size_t i = 0; i < count; i++) {
+		free(mappings[i].name);
+		free(mappings[i].path);
+	}
+}
+
+static void free_boot_mode_members(void *ptr, size_t count)
+{
+	struct boot_mode *modes = ptr;
+
+	for (size_t i = 0; i < count; i++)
+		free(modes[i].name);
+}
+
+static void free_boot_config_members(void *ptr, size_t count)
+{
+	struct boot_config *configs = ptr;
+
+	for (size_t i = 0; i < count; i++)
+		free(configs[i].name);
+}
+
+static void free_power_group_members(void *ptr, size_t count)
+{
+	struct board_power_group *groups = ptr;
+
+	for (size_t i = 0; i < count; i++) {
+		free(groups[i].group_name);
+		free(groups[i].group_string);
+	}
+}
+
+static void free_link_members(void *ptr, size_t count)
+{
+	struct board_links *links = ptr;
+
+	for (size_t i = 0; i < count; i++) {
+		free(links[i].flashbin);
+		free(links[i].sdcard);
+	}
+}
+
+static void free_gpio_on_exit_members(void *ptr, size_t count)
+{
+	struct gpio_state_on_exit *states = ptr;
+
+	for (size_t i = 0; i < count; i++)
+		free((char *)states[i].name);
 }
 
 static void *table_lookup(struct name_table *table, const char *name)
@@ -387,8 +475,10 @@ static int build_mappings(struct yaml_node *root)
 		struct yaml_node *sequence = collection->values[i];
 		if (sequence == NULL || sequence->type != YAML_NODE_SEQUENCE)
 			return -1;
-		struct mapping *mappings = calloc(sequence->count + 1,
-						  sizeof(*mappings));
+		struct mapping *mappings = table_calloc(&mappings_table,
+							collection->keys[i],
+							sequence->count + 1,
+							sizeof(*mappings));
 		if (mappings == NULL)
 			return -1;
 		for (size_t j = 0; j < sequence->count; j++) {
@@ -410,9 +500,6 @@ static int build_mappings(struct yaml_node *root)
 			if (mappings[j].name == NULL || mappings[j].path == NULL)
 				return -1;
 		}
-		char *key = xstrdup(collection->keys[i]);
-		if (key == NULL || table_add(&mappings_table, key, mappings) < 0)
-			return -1;
 	}
 	return 0;
 }
@@ -427,8 +514,10 @@ static int build_boot_modes(struct yaml_node *root)
 		struct yaml_node *sequence = collection->values[i];
 		if (sequence == NULL || sequence->type != YAML_NODE_SEQUENCE)
 			return -1;
-		struct boot_mode *modes = calloc(sequence->count + 1,
-						sizeof(*modes));
+		struct boot_mode *modes = table_calloc(&boot_modes_table,
+						       collection->keys[i],
+						       sequence->count + 1,
+						       sizeof(*modes));
 		if (modes == NULL)
 			return -1;
 		for (size_t j = 0; j < sequence->count; j++) {
@@ -445,9 +534,6 @@ static int build_boot_modes(struct yaml_node *root)
 			if (modes[j].name == NULL)
 				return -1;
 		}
-		char *key = xstrdup(collection->keys[i]);
-		if (key == NULL || table_add(&boot_modes_table, key, modes) < 0)
-			return -1;
 	}
 	return 0;
 }
@@ -462,8 +548,10 @@ static int build_boot_configs(struct yaml_node *root)
 		struct yaml_node *sequence = collection->values[i];
 		if (sequence == NULL || sequence->type != YAML_NODE_SEQUENCE)
 			return -1;
-		struct boot_config *configs = calloc(sequence->count + 1,
-						    sizeof(*configs));
+		struct boot_config *configs = table_calloc(&boot_configs_table,
+							    collection->keys[i],
+							    sequence->count + 1,
+							    sizeof(*configs));
 		if (configs == NULL)
 			return -1;
 		for (size_t j = 0; j < sequence->count; j++) {
@@ -492,9 +580,6 @@ static int build_boot_configs(struct yaml_node *root)
 			}
 			configs[j].actual_length = (unsigned char)length;
 		}
-		char *key = xstrdup(collection->keys[i]);
-		if (key == NULL || table_add(&boot_configs_table, key, configs) < 0)
-			return -1;
 	}
 	return 0;
 }
@@ -509,7 +594,8 @@ static int build_power_groups(struct yaml_node *root)
 		struct yaml_node *sequence = collection->values[i];
 		if (sequence == NULL || sequence->type != YAML_NODE_SEQUENCE)
 			return -1;
-		struct board_power_group *groups = calloc(
+		struct board_power_group *groups = table_calloc(
+			&power_groups_table, collection->keys[i],
 			sequence->count + 1, sizeof(*groups));
 		if (groups == NULL)
 			return -1;
@@ -527,9 +613,6 @@ static int build_power_groups(struct yaml_node *root)
 			    groups[j].group_string == NULL)
 				return -1;
 		}
-		char *key = xstrdup(collection->keys[i]);
-		if (key == NULL || table_add(&power_groups_table, key, groups) < 0)
-			return -1;
 	}
 	return 0;
 }
@@ -549,15 +632,13 @@ static int build_links(struct yaml_node *root)
 		if (item == NULL || item->type != YAML_NODE_MAPPING ||
 		    flashbin == NULL || sdcard == NULL)
 			return -1;
-		links = calloc(1, sizeof(*links));
+		links = table_calloc(&links_table, collection->keys[i], 1,
+				     sizeof(*links));
 		if (links == NULL)
 			return -1;
 		links->flashbin = xstrdup(flashbin);
 		links->sdcard = xstrdup(sdcard);
 		if (links->flashbin == NULL || links->sdcard == NULL)
-			return -1;
-		char *key = xstrdup(collection->keys[i]);
-		if (key == NULL || table_add(&links_table, key, links) < 0)
 			return -1;
 	}
 	return 0;
@@ -573,7 +654,8 @@ static int build_gpio_on_exit(struct yaml_node *root)
 		struct yaml_node *sequence = collection->values[i];
 		if (sequence == NULL || sequence->type != YAML_NODE_SEQUENCE)
 			return -1;
-		struct gpio_state_on_exit *states = calloc(
+		struct gpio_state_on_exit *states = table_calloc(
+			&gpio_on_exit_table, collection->keys[i],
 			sequence->count + 1, sizeof(*states));
 		if (states == NULL)
 			return -1;
@@ -590,9 +672,6 @@ static int build_gpio_on_exit(struct yaml_node *root)
 			if (states[j].name == NULL)
 				return -1;
 		}
-		char *key = xstrdup(collection->keys[i]);
-		if (key == NULL || table_add(&gpio_on_exit_table, key, states) < 0)
-			return -1;
 	}
 	return 0;
 }
@@ -610,7 +689,8 @@ static int build_eeprom_user_areas(struct yaml_node *root)
 
 		if (item == NULL || item->type != YAML_NODE_MAPPING)
 			return -1;
-		area = calloc(1, sizeof(*area));
+		area = table_calloc(&eeprom_user_areas_table,
+				    collection->keys[i], 1, sizeof(*area));
 		if (area == NULL)
 			return -1;
 		if (parse_unsigned(node_scalar(node_child(item, "config_flag")), &value) < 0)
@@ -649,9 +729,6 @@ static int build_eeprom_user_areas(struct yaml_node *root)
 		if (parse_unsigned(node_scalar(node_child(item, "sn")), &value) < 0)
 			return -1;
 		area->sn = value;
-		char *key = xstrdup(collection->keys[i]);
-		if (key == NULL || table_add(&eeprom_user_areas_table, key, area) < 0)
-			return -1;
 	}
 	return 0;
 }
@@ -669,15 +746,24 @@ static const char *const field_names[] = {
 	"ftdi_eeprom_ftdi_sn",
 };
 
-static int build_eeprom_fields(struct yaml_node *root)
+static void free_eeprom_fields(struct ftdi_eeprom_field_code_tb *fields)
+{
+	if (fields == NULL)
+		return;
+	for (size_t i = 0; fields[i].definition != NULL; i++)
+		free(fields[i].definition);
+	free(fields);
+}
+
+static struct ftdi_eeprom_field_code_tb *build_eeprom_fields(struct yaml_node *root)
 {
 	struct yaml_node *sequence = node_child(root, "eeprom_fields");
 	struct ftdi_eeprom_field_code_tb *fields;
 	if (sequence == NULL || sequence->type != YAML_NODE_SEQUENCE)
-		return -1;
+		return NULL;
 	fields = calloc(sequence->count + 1, sizeof(*fields));
 	if (fields == NULL)
-		return -1;
+		return NULL;
 	for (size_t i = 0; i < sequence->count; i++) {
 		struct yaml_node *item = sequence->values[i];
 		const char *field_text = node_scalar(node_child(item, "field"));
@@ -688,7 +774,7 @@ static int build_eeprom_fields(struct yaml_node *root)
 
 		if (field_text == NULL || definition == NULL ||
 		    parse_unsigned(code_text, &code) < 0)
-			return -1;
+			goto fail;
 		for (size_t j = 0; j < sizeof(field_names) / sizeof(field_names[0]); j++) {
 			if (strcmp(field_text, field_names[j]) == 0) {
 				field = (int)j;
@@ -696,15 +782,18 @@ static int build_eeprom_fields(struct yaml_node *root)
 			}
 		}
 		if (field < 0)
-			return -1;
+			goto fail;
 		fields[i].field = field;
 		fields[i].code = (unsigned int)code;
 		fields[i].definition = xstrdup(definition);
 		if (fields[i].definition == NULL)
-			return -1;
+			goto fail;
 	}
-	ftdi_eeprom_field = fields;
-	return 0;
+	return fields;
+
+fail:
+	free_eeprom_fields(fields);
+	return NULL;
 }
 
 static int build_boards(struct yaml_node *root)
@@ -735,10 +824,10 @@ static int build_boards(struct yaml_node *root)
 				   &boot_cfg_byte_num) < 0 ||
 		    parse_unsigned(node_scalar(node_child(item, "reset_time_ms")),
 				   &reset_time_ms) < 0)
-			return -1;
+			goto fail;
 		boards[i].name = xstrdup(name);
 		if (boards[i].name == NULL)
-			return -1;
+			goto fail;
 		boards[i].mappings = table_lookup(&mappings_table, mappings);
 		boards[i].boot_modes = table_lookup(&boot_modes_table, boot_modes);
 		boards[i].boot_cfg_byte_num = (unsigned int)boot_cfg_byte_num;
@@ -751,16 +840,24 @@ static int build_boards(struct yaml_node *root)
 		boards[i].gpio_on_exit = table_lookup(&gpio_on_exit_table,
 						      gpio_on_exit);
 		if (boards[i].mappings == NULL || boards[i].boot_modes == NULL)
-			return -1;
+			goto fail;
 	}
 	board_list = boards;
 	num_of_boards = (int)sequence->count;
 	return 0;
+
+fail:
+	/* References other than name are borrowed from the shared tables. */
+	for (size_t i = 0; i < sequence->count; i++)
+		free(boards[i].name);
+	free(boards);
+	return -1;
 }
 
 int load_board_data(void)
 {
 	static int loaded;
+	struct ftdi_eeprom_field_code_tb *fields = NULL;
 	struct yaml_node *root;
 
 	if (loaded)
@@ -776,14 +873,26 @@ int load_board_data(void)
 	    build_power_groups(root) != 0 ||
 	    build_links(root) != 0 ||
 	    build_gpio_on_exit(root) != 0 ||
-	    build_eeprom_user_areas(root) != 0 ||
-	    build_eeprom_fields(root) != 0 ||
-	    build_boards(root) != 0) {
-		fprintf(stderr, "Failed to load board data\n");
-		yaml_node_free(root);
-		return -1;
-	}
+	    build_eeprom_user_areas(root) != 0)
+		goto fail;
+	fields = build_eeprom_fields(root);
+	if (fields == NULL || build_boards(root) != 0)
+		goto fail;
+	ftdi_eeprom_field = fields;
 	yaml_node_free(root);
 	loaded = 1;
 	return 0;
+
+fail:
+	fprintf(stderr, "Failed to load board data\n");
+	yaml_node_free(root);
+	free_eeprom_fields(fields);
+	table_clear(&eeprom_user_areas_table, NULL);
+	table_clear(&gpio_on_exit_table, free_gpio_on_exit_members);
+	table_clear(&links_table, free_link_members);
+	table_clear(&power_groups_table, free_power_group_members);
+	table_clear(&boot_configs_table, free_boot_config_members);
+	table_clear(&boot_modes_table, free_boot_mode_members);
+	table_clear(&mappings_table, free_mapping_members);
+	return -1;
 }
