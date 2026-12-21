@@ -612,410 +612,264 @@ static void get_gpio_level(struct options_setting* setting)
 	free_device_linkedlist_backward(end_point);
 }
 
-static void set_boot_config(struct options_setting* setting)
+static int set_boot_config(struct options_setting *setting, struct board_info *board)
 {
-	struct board_info* board = get_board(setting->board);
-	if (board == NULL)
-		return;
-	struct gpio_device* gpio = NULL;
-	int status = -1;
+	for (unsigned int i = 0; i < board->boot_cfg_byte_num; i++) {
+		char name[MAX_MAPPING_NAME_LENGTH];
+		struct gpio_device *gpio;
+		int offset, status;
 
-	for (int config_num = 0; config_num < (int)board->boot_cfg_byte_num; config_num++)
-	{
-		if (setting->boot_config_hex[config_num] == -1)
-		{
-			printf("could not detect a valid boot_config_hex_%d!\n", config_num);
-			printf("set_boot_config failed\n");
-			return;
+		snprintf(name, sizeof(name), "boot_cfg%u", i);
+		gpio = get_gpio(name, board);
+		if (!gpio) {
+			fprintf(stderr, "Could not open %s\n", name);
+			return -1;
 		}
-		char cfg_str[10] = "boot_cfg";
-		char num_str[2] = "0";
-		num_str[0] += config_num;
-		strcat(cfg_str, num_str);
-		gpio = get_gpio(cfg_str, board);
-		if (gpio == NULL)
-		{
-			printf("set_boot_config: No boot_cfg%d configuration!\n", config_num);
-			return;
-		}
-
-		if (get_boot_mode_offset(gpio->pin_bitmask) < 0)
-		{
-			free_gpio(gpio);
-			return;
-		}
-
-		unsigned char hex_with_offset = setting->boot_config_hex[config_num] << (get_boot_mode_offset(gpio->pin_bitmask));
-		status = gpio->gpio_write(gpio, hex_with_offset);
-
-		if (status)
-			printf("set boot config %d failed, error = 0x%x\n", config_num, status);
-		else
-			printf("set boot config %d successfully\n", config_num);
-
+		offset = get_boot_mode_offset(gpio->pin_bitmask);
+		status = offset < 0 ? -1 : gpio->gpio_write(gpio,
+				      (unsigned int)setting->boot_config_hex[i] << offset);
 		free_gpio(gpio);
+		if (status) {
+			fprintf(stderr, "Could not set %s: %d\n", name, status);
+			return status;
+		}
+		printf("set boot config %u successfully\n", i);
 	}
+	return 0;
 }
 
-static void set_gpio_boot_mode(struct options_setting* setting)
+static int set_gpio_boot_mode(struct options_setting *setting, struct board_info *board)
 {
-	struct board_info* board = get_board(setting->board);
-	struct gpio_device* gpio = NULL;
-	int status = -1;
+	struct gpio_device *gpio;
+	int offset, status;
 
+	if (board->boot_cfg_byte_num > MAX_BOOT_CONFIG_BYTE)
+		return -1;
+	for (unsigned int i = 0; i < board->boot_cfg_byte_num; i++) {
+		if (setting->boot_config_hex[i] < 0 || setting->boot_config_hex[i] > 0xff) {
+			fprintf(stderr, "Invalid boot_cfg%u value\n", i);
+			return -1;
+		}
+	}
 	gpio = get_gpio("boot_mode", board);
-	if (gpio == NULL)
-	{
-		printf("set_boot_mode: No boot_mode configuration!\n");
-		return;
+	if (!gpio) {
+		fprintf(stderr, "Could not open boot_mode GPIO\n");
+		return -1;
 	}
-
-	if (get_boot_mode_offset(gpio->pin_bitmask) < 0)
-	{
-		free_gpio(gpio);
-		return;
-	}
-
-	unsigned char hex_with_offset = setting->boot_mode_hex << (get_boot_mode_offset(gpio->pin_bitmask));
-	status = gpio->gpio_write(gpio, hex_with_offset);
-
-	if (status)
-		printf("set boot mode failed, error = 0x%x\n", status);
-	else
-		printf("set boot mode successfully\n");
-
+	offset = get_boot_mode_offset(gpio->pin_bitmask);
+	status = offset < 0 ? -1 : gpio->gpio_write(gpio,
+				      (unsigned int)setting->boot_mode_hex << offset);
 	free_gpio(gpio);
-
-	if (board->boot_cfg_byte_num > 0)
-		set_boot_config(setting);
+	if (status) {
+		fprintf(stderr, "Could not set boot_mode GPIO: %d\n", status);
+		return status;
+	}
+	status = set_boot_config(setting, board);
+	if (!status)
+		printf("set boot mode successfully\n");
+	return status;
 }
 
-static void set_eeprom_boot_mode(struct options_setting* setting)
+static struct eeprom_device *open_boot_eeprom(struct board_info *board)
 {
-	struct board_info* board = get_board(setting->board);
-	void* head = NULL;
-	struct eeprom_device* end_point;
-	char path[MAX_PATH_LENGTH] = "";
-	int i = 0, j = 0;
+	struct eeprom_device *eeprom;
+	char path[MAX_PATH_LENGTH];
+	void *head = NULL;
 
-	if (get_path(path, "boot_mode", board) == -1)
-	{
-		printf("Failed to find boot_mode path\n");
-		return;
-	}
-	end_point = (struct eeprom_device*)build_device_linkedlist_forward(&head, path);
-
-	while (board->boot_modes[i].name != NULL)
-	{
-		if (board->boot_modes[i].boot_mode_hex == setting->boot_mode_hex)
-		{
-			break;
-		}
-		i++;
-	}
-
-	unsigned char* data_buffer;
-	unsigned int eeprom_start_address;
-	int data_buffer_size;
-
-	while (board->boot_configs[j].name != NULL)
-	{
-		if (strcmp(board->boot_configs[j].name, board->boot_modes[i].name) == 0)
-		{
-			if (setting->eeprom_cfg_addr == -1)
-			{
-				eeprom_start_address = board->boot_configs[j].boot_config_hex[0];
-			}
-			else
-			{
-				eeprom_start_address = setting->eeprom_cfg_addr;
-			}
-			if (strcmp(board->boot_configs[j].name, "custom") == 0)
-			{
-				data_buffer_size = setting->boot_config_hex_size;
-				data_buffer = malloc(data_buffer_size * sizeof(unsigned char));
-				for (int k = 0; k < data_buffer_size; k++)
-				{
-					*(data_buffer + k) = (unsigned char)setting->boot_config_hex[k];
-					if ( *(data_buffer + k) != setting->boot_config_hex[k] )
-					{
-						*(data_buffer + k) = (unsigned char)setting->boot_config_hex[k];
-						printf("%X must be hex. no. less or equal to 0XFF.", setting->boot_config_hex[k]);
-					}
-				}
-			}
-			else
-			{
-				data_buffer_size = board->boot_configs[j].actual_length - 1;
-				data_buffer = malloc(data_buffer_size * sizeof(unsigned char));
-				for (int k = 0; k < data_buffer_size; k++)
-				{
-					*(data_buffer + k) = board->boot_configs[j].boot_config_hex[k + 1];
-				}
-			}
-
-			end_point->eeprom_write(end_point, data_buffer, eeprom_start_address, data_buffer_size, data_buffer);
-			printf("boot_mode: %s", board->boot_modes[i].name);
-			printf("\n");
-			printf("addr: 0X%X", eeprom_start_address);
-			printf("\n");
-			printf("eeprom_data: ");
-			for (i = 0; i < data_buffer_size; i++)
-			{
-				printf("0X%X ", *(data_buffer + i));
-			}
-			free(data_buffer);
-			printf("\nPlease check data was written correctly using get_boot_mode option!\n");
-			break;
-		}
-		j++;
-	}
-
-	if (board->boot_configs[j].name == NULL) {
-		printf("set_boot_mode: No correct boot configuration provided for boot_mode %s!\n", board->boot_modes[i].name);
-	}
-	free_device_linkedlist_backward(&end_point->device);
+	if (get_path(path, "boot_mode", board) < 0)
+		return NULL;
+	eeprom = build_device_linkedlist_forward(&head, path);
+	if (!eeprom)
+		fprintf(stderr, "Could not open the boot mode EEPROM\n");
+	return eeprom;
 }
 
-static void set_boot_mode(struct options_setting* setting)
+static void print_eeprom_boot_mode(const char *mode, unsigned int address,
+				    const unsigned char *data, int count)
 {
-	if (setting->boot_mode_hex == -1)
-	{
-		printf("could not detect a valid boot_mode,\nplease entered a valid boot mode\n");
-		printf("set_boot_mode failed\n");
-		return;
+	printf("boot_mode: %s\naddr: 0X%X\neeprom_data: ", mode, address);
+	for (int i = 0; i < count; i++)
+		printf("0X%X ", data[i]);
+	printf("\n");
+}
+
+static int set_eeprom_boot_mode(struct options_setting *setting, struct board_info *board)
+{
+	const char *name = get_boot_mode_name_from_hex(board, setting->boot_mode_hex);
+	struct boot_config *config = board->boot_configs;
+	unsigned char data[MAX_BOOT_CONFIG_BYTE];
+	struct eeprom_device *eeprom;
+	unsigned int address;
+	int count, status;
+
+	while (name && config && config->name && strcmp(name, config->name))
+		config++;
+	if (!name || !config || !config->name) {
+		fprintf(stderr, "No EEPROM configuration for the requested boot mode\n");
+		return -1;
 	}
-	struct board_info* board = get_board(setting->board);
-	if (board == NULL)
-		return;
-	
+	address = setting->eeprom_cfg_addr < 0 ? config->boot_config_hex[0] :
+		  (unsigned int)setting->eeprom_cfg_addr;
+	if (strcmp(config->name, "custom") == 0) {
+		count = setting->boot_config_hex_size;
+		if (count < 1 || count > MAX_BOOT_CONFIG_BYTE)
+			return -1;
+		for (int i = 0; i < count; i++) {
+			if (setting->boot_config_hex[i] < 0 || setting->boot_config_hex[i] > 0xff)
+				return -1;
+			data[i] = setting->boot_config_hex[i];
+		}
+	} else {
+		count = config->actual_length - 1;
+		if (count < 1 || count >= MAX_BOOT_CONFIG_BYTE)
+			return -1;
+		memcpy(data, config->boot_config_hex + 1, count);
+	}
+
+	eeprom = open_boot_eeprom(board);
+	if (!eeprom)
+		return -1;
+	status = eeprom->eeprom_write(eeprom, data, address, count, NULL);
+	free_device_linkedlist_backward(&eeprom->device);
+	if (status) {
+		fprintf(stderr, "Could not write boot mode EEPROM: %d\n", status);
+		return status;
+	}
+	print_eeprom_boot_mode(name, address, data, count);
+	return 0;
+}
+
+static int set_boot_mode(struct options_setting *setting)
+{
+	struct board_info *board = get_board(setting->board);
+
+	if (!board || setting->boot_mode_hex < 0 || setting->boot_mode_hex > 0xff) {
+		fprintf(stderr, "Invalid boot mode\n");
+		return -1;
+	}
 	if (get_mapping_type("boot_mode", board) == boot_eeprom)
-	{
-		set_eeprom_boot_mode(setting);
-	}
-	else {
-		set_gpio_boot_mode(setting);
-	}
+		return set_eeprom_boot_mode(setting, board);
+	return set_gpio_boot_mode(setting, board);
 }
 
-static void get_boot_config(struct options_setting* setting, unsigned char boot_modehex)
+static int read_boot_gpio(struct gpio_device *gpio, unsigned char *value)
 {
-	struct board_info* board = get_board(setting->board);
-	if (board == NULL)
-		return;
-	struct gpio_device* gpio = NULL;
+	int offset, status;
+
+	if (!gpio)
+		return -1;
+	offset = get_boot_mode_offset(gpio->pin_bitmask);
+	status = offset < 0 ? -1 : gpio->gpio_read(gpio, value);
+	if (!status)
+		*value >>= offset;
+	free_gpio(gpio);
+	return status;
+}
+
+static int get_boot_config(struct board_info *board, unsigned char mode)
+{
+	int config[MAX_BOOT_CONFIG_BYTE];
+	const char *name;
+
+	if (!board->boot_configs || board->boot_cfg_byte_num > MAX_BOOT_CONFIG_BYTE)
+		return -1;
+	for (unsigned int i = 0; i < board->boot_cfg_byte_num; i++) {
+		char gpio_name[MAX_MAPPING_NAME_LENGTH];
+		unsigned char value;
+
+		snprintf(gpio_name, sizeof(gpio_name), "boot_cfg%u", i);
+		if (read_boot_gpio(get_gpio(gpio_name, board), &value)) {
+			fprintf(stderr, "Could not read %s\n", gpio_name);
+			return -1;
+		}
+		config[i] = value;
+	}
+	name = get_boot_config_name_from_hex(board, config, mode);
+	if (!name) {
+		fprintf(stderr, "Could not identify the boot configuration\n");
+		return -1;
+	}
+	printf("get_boot_mode: %s%s%s, boot_mode_hex: %s0x%x%s, ",
+	       g_vt_red, name, g_vt_default, g_vt_red, mode, g_vt_default);
+	for (unsigned int i = 0; i < board->boot_cfg_byte_num; i++)
+		printf("boot_config_%u_hex: %s0x%x%s\n", i, g_vt_red, config[i], g_vt_default);
+	return 0;
+}
+
+static int get_eeprom_boot_mode(struct board_info *board)
+{
+	struct eeprom_device *eeprom;
+	unsigned char data[MAX_BOOT_CONFIG_BYTE];
 	int status = -1;
-	unsigned char read_buf;
-	int read_boot_config_hex[MAX_BOOT_CONFIG_BYTE] = { 0 };
 
-	for (int config_num = 0; config_num < (int)board->boot_cfg_byte_num; config_num++)
-	{
-		char cfg_str[10] = "boot_cfg";
-		char num_str[2] = "0";
-		num_str[0] += config_num;
-		strcat(cfg_str, num_str);
+	if (!board->boot_configs)
+		return -1;
+	eeprom = open_boot_eeprom(board);
+	if (!eeprom)
+		return -1;
 
-		gpio = get_gpio(cfg_str, board);
-		if (gpio == NULL)
-		{
-			printf("get_boot_config: No boot_mode configuration!\n");
-			free_gpio(gpio);
-			return;
-		}
-		if (get_boot_mode_offset(gpio->pin_bitmask) < 0)
-		{
-			free_gpio(gpio);
-			return;
-		}
-		status = gpio->gpio_read(gpio, &read_buf);
-		read_buf = read_buf >> get_boot_mode_offset(gpio->pin_bitmask);
+	for (struct boot_config *config = board->boot_configs; config->name; config++) {
+		unsigned int address = config->boot_config_hex[0];
+		int count = config->actual_length - 1;
+
+		if (count < 1 || count >= MAX_BOOT_CONFIG_BYTE)
+			break;
+		status = eeprom->eeprom_read(eeprom, data, address, count, NULL);
 		if (status)
-			printf("get_boot_config %d failed, error = 0x%x\n", config_num, status);
-		else
-			read_boot_config_hex[config_num] = read_buf;
-
-		free_gpio(gpio);
+			break;
+		if (strcmp(config->name, "custom") == 0 ||
+		    memcmp(data, config->boot_config_hex + 1, count) == 0) {
+			print_eeprom_boot_mode(config->name, address, data, count);
+			break;
+		}
+		status = -1;
 	}
-
-	char *bootmodestr = get_boot_config_name_from_hex(board, read_boot_config_hex, boot_modehex);
-	if (bootmodestr == NULL)
-		printf("get_boot_config: cannot find the boot config string.\n");
-	else
-	{
-		printf("get_boot_mode: %s%s%s, ",
-			g_vt_red, bootmodestr, g_vt_default);
-		printf("boot_mode_hex: %s0x%x%s, ",
-			g_vt_red, boot_modehex, g_vt_default);
-		for (int i = 0; i < (int)board->boot_cfg_byte_num; i++)
-			printf("boot_config_%d_hex: %s0x%x%s\n", i,
-				g_vt_red, read_boot_config_hex[i], g_vt_default);
-	}
+	free_device_linkedlist_backward(&eeprom->device);
+	if (status)
+		fprintf(stderr, "Could not read a valid boot mode from EEPROM\n");
+	return status;
 }
 
-static void get_boot_mode(struct options_setting* setting)
+static int get_boot_mode(struct options_setting *setting)
 {
-	struct board_info* board = get_board(setting->board);
-	if (board == NULL)
-		return;
+	struct board_info *board = get_board(setting->board);
+	char *selector = "bootmode_sel";
+	const char *mode;
+	unsigned char value;
+	int index;
 
+	if (!board)
+		return -1;
 	if (get_mapping_type("boot_mode", board) == boot_eeprom)
-	{
-		void* head = NULL;
-		struct eeprom_device* end_point;
-		char path[MAX_PATH_LENGTH] = "";
-		unsigned char found = 0;
-		unsigned char* data_buffer;
-		char* boot_mode;
-		unsigned int eeprom_start_address;
-		int data_buffer_size;
-		int i = 0;
+		return get_eeprom_boot_mode(board);
 
-		if (get_path(path, "boot_mode", board) == -1)
-		{
-			printf("Failed to find boot_mode path.\n");
-			return;
-		}
-
-		end_point = (struct eeprom_device*)build_device_linkedlist_forward(&head, path);
-		while (board->boot_configs[i].name != NULL)
-		{
-			boot_mode = board->boot_configs[i].name;
-			eeprom_start_address = board->boot_configs[i].boot_config_hex[0];
-			data_buffer_size = board->boot_configs[i].actual_length - 1;
-			data_buffer = malloc(data_buffer_size * sizeof(unsigned char));
-
-			if (data_buffer == NULL)
-			{
-				fprintf(stderr, "Memory allocation failed\n");
-				return;
-			}
-
-			end_point->eeprom_read(end_point, data_buffer, eeprom_start_address, data_buffer_size, data_buffer);
-
-			if (strcmp(board->boot_configs[i].name, "custom") == 0)
-			{
-				found = 1;
-			}
-			else
-			{
-				for (int j = 0; j < data_buffer_size; j++)
-				{
-					if (data_buffer[j] == board->boot_configs[i].boot_config_hex[j + 1])
-					{
-						found = 1;
-					}
-					else
-					{
-						found = 0;
-						free(data_buffer);
-						break;
-					}
-				}
-			}
-
-			if (found)
-			{
-				break;
-			}
-			i++;
-		}
-
-		if (!found)
-		{
-			printf("No valid boot mode set in eeprom. Use lsbootmode to see available bootmodes.\n");
-		}
-		else {
-			printf("boot_mode: %s", boot_mode);
-			printf("\n");
-			printf("addr: 0X%X", eeprom_start_address);
-			printf("\n");
-			printf("eeprom_data: ");
-			for (i = 0; i < data_buffer_size; i++) {
-				printf("0X%X ", *(data_buffer + i));
-			}
-			printf("\n");
-
-			free(data_buffer);
-		}
+	index = get_gpio_id(selector, board);
+	if (index < 0) {
+		selector = "remote_en";
+		index = get_gpio_id(selector, board);
 	}
-	else 
-	{
-		struct gpio_device* gpio = NULL;
-		int status = -1;
-		unsigned char read_buf;
-
-		gpio = get_gpio("bootmode_sel", board);
-		if (gpio != NULL)
-		{
-			status = gpio->gpio_read(gpio, &read_buf);
-			if (status)
-				printf("get_boot_mode failed, error = 0x%x\n", status);
-			if (read_buf > 0)
-				read_buf = 1;
-			if (read_buf != (board->mappings[get_gpio_id("bootmode_sel", board)].initinfo & 0xF))
-			{
-				printf("get_boot_mode: bootmode_sel is disabled, boot from BOOT SWITCH!\n");
-				free_gpio(gpio);
-				return;
-			}
-			free_gpio(gpio);
-		}
-		else
-		{
-			gpio = get_gpio("remote_en", board);
-			if (gpio == NULL)
-			{
-				printf("get_boot_mode: Cannot find gpio remote_en!\n");
-				free_gpio(gpio);
-				return;
-			}
-			status = gpio->gpio_read(gpio, &read_buf);
-			if (status)
-				printf("get_boot_mode failed, error = 0x%x\n", status);
-			if (read_buf > 0)
-				read_buf = 1;
-			if (read_buf != (board->mappings[get_gpio_id("remote_en", board)].initinfo & 0xF))
-			{
-				printf("get_boot_mode: remote_en is disabled, boot from BOOT SWITCH!\n");
-				free_gpio(gpio);
-				return;
-			}
-			free_gpio(gpio);
-		}
-
-		gpio = get_gpio("boot_mode", board);
-		if (gpio == NULL)
-		{
-			printf("get_boot_mode: No boot_mode configuration!\n");
-			free_gpio(gpio);
-			return;
-		}
-		if (get_boot_mode_offset(gpio->pin_bitmask) < 0)
-		{
-			free_gpio(gpio);
-			return;
-		}
-		status = gpio->gpio_read(gpio, &read_buf);
-		read_buf = read_buf >> get_boot_mode_offset(gpio->pin_bitmask);
-		free_gpio(gpio);
-		if (status)
-			printf("get_boot_mode failed, error = 0x%x\n", status);
-		else
-		{
-			if (get_boot_mode_name_from_hex(board, read_buf) == NULL)
-				printf("get_boot_mode hex value: %s0x%x%s, cannot find the boot mode string.\n",
-					g_vt_red, read_buf, g_vt_default);
-			else
-			{
-				if (!board->boot_cfg_byte_num)
-					printf("get_boot_mode: %s%s%s, hex value: %s0x%x%s\n",
-						g_vt_red, get_boot_mode_name_from_hex(board, read_buf),
-						g_vt_default, g_vt_red, read_buf, g_vt_default);
-				else
-					get_boot_config(setting, read_buf);
-			}
-		}
+	if (index < 0 || read_boot_gpio(get_gpio(selector, board), &value)) {
+		fprintf(stderr, "Could not read %s\n", selector);
+		return -1;
 	}
+	if ((value != 0) != (board->mappings[index].initinfo & 0x0f)) {
+		printf("get_boot_mode: %s is disabled, boot from BOOT SWITCH!\n", selector);
+		return 0;
+	}
+	if (read_boot_gpio(get_gpio("boot_mode", board), &value)) {
+		fprintf(stderr, "Could not read boot_mode GPIO\n");
+		return -1;
+	}
+	if (board->boot_cfg_byte_num)
+		return get_boot_config(board, value);
+	mode = get_boot_mode_name_from_hex(board, value);
+	if (!mode) {
+		fprintf(stderr, "Unknown boot mode value 0x%x\n", value);
+		return -1;
+	}
+	printf("get_boot_mode: %s%s%s, hex value: %s0x%x%s\n",
+	       g_vt_red, mode, g_vt_default, g_vt_red, value, g_vt_default);
+	return 0;
 }
 
 static void deinitialize(struct options_setting* setting)
@@ -1072,6 +926,13 @@ static int initialize(struct options_setting* setting, int isreset)
 	char name[MAX_MAPPING_NAME_LENGTH];
 	int status = 0, initid = 1, output = 0, k = 0;
 
+	if (isreset != INIT_WITHOUT_BOOTMODE && setting->boot_mode_hex >= 0 &&
+	    get_mapping_type("boot_mode", board) == boot_eeprom) {
+		status = set_boot_mode(setting);
+		if (status)
+			return status;
+	}
+
 	while (output >= 0)
 	{
 		output = get_gpio_info_by_initid(name, path, initid, board);
@@ -1084,8 +945,15 @@ static int initialize(struct options_setting* setting, int isreset)
 
 		if (strcmp(name, "boot_mode") == 0)
 		{
-			if (setting->boot_mode_hex != -1)
-				set_boot_mode(setting);
+			if (isreset == INIT_WITHOUT_BOOTMODE) {
+				initid++;
+				continue;
+			}
+			if (setting->boot_mode_hex != -1) {
+				status = set_boot_mode(setting);
+				if (status)
+					return status;
+			}
 			else
 			{
 				if (isreset == RESET_NOW)
@@ -1104,9 +972,19 @@ static int initialize(struct options_setting* setting, int isreset)
 						}
 						k++;
 					}
-					if (setting->boot_mode_hex != -1)
-						set_boot_mode(setting);
-					else
+					if (setting->boot_mode_hex != -1) {
+						for (struct boot_config *config = board->boot_configs;
+						     config && config->name; config++) {
+							if (strcmp(config->name, "sd") != 0)
+								continue;
+							for (unsigned int i = 0; i < MAX_BOOT_CONFIG_BYTE; i++)
+								setting->boot_config_hex[i] = config->boot_config_hex[i];
+							break;
+						}
+						status = set_boot_mode(setting);
+						if (status)
+							return status;
+					} else
 					{
 						printf("could not recognize boot mode: sd, please give boot_mode\n");
 						printf("initialization failed\n");
@@ -1132,7 +1010,7 @@ static int initialize(struct options_setting* setting, int isreset)
 		if (end_point == NULL)
 		{
 			printf("initialize: error building device linked list\n");
-			break;
+			return -1;
 		}
 
 		struct gpio_device* gpio = end_point;

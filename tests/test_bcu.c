@@ -28,6 +28,7 @@ static struct eeprom_device mock_eeprom;
 static int mock_build_fails;
 static int mock_build_calls;
 static int mock_probe_status;
+static int mock_boot_reads, mock_boot_writes, mock_boot_status;
 static int mock_id_count, mock_id_matches[2];
 static const char *const mock_ids[] = {"1-2.1", "1-2.2"};
 
@@ -401,6 +402,50 @@ static void test_custom_boot_config(void)
 	assert(setting.boot_config_hex[1] == 0x20);
 }
 
+static int mock_boot_read(void *device, unsigned char *data, unsigned int address,
+			  int size, unsigned char *serial)
+{
+	assert(device == &mock_eeprom && address == 0 && size == 20 && !serial);
+	mock_boot_reads++;
+	if (!mock_boot_status) {
+		memset(data, 0, size);
+		data[0] = 0x60; /* MMC boot configuration. */
+	}
+	return mock_boot_status;
+}
+
+static int mock_boot_write(void *device, unsigned char *data, unsigned int address,
+			   int size, unsigned char *serial)
+{
+	assert(device == &mock_eeprom && address == 0 && size == 20 && !serial);
+	assert(data[0] == 0x60);
+	mock_boot_writes++;
+	return mock_boot_status;
+}
+
+static void test_boot_eeprom_errors(void)
+{
+	struct options_setting setting = {0};
+
+	set_options_default(&setting);
+	strcpy(setting.board, "s32n79rdb");
+	setting.boot_mode_hex = 0;
+	mock_eeprom.eeprom_read = mock_boot_read;
+	mock_eeprom.eeprom_write = mock_boot_write;
+	mock_build_fails = 1;
+	assert(set_boot_mode(&setting) < 0 && get_boot_mode(&setting) < 0);
+	assert(mock_boot_reads == 0 && mock_boot_writes == 0);
+	mock_build_fails = 0;
+	mock_boot_status = -1;
+	assert(get_boot_mode(&setting) < 0 && mock_boot_reads == 1);
+	assert(initialize(&setting, RESET_NOW) < 0 && mock_boot_writes == 1);
+	mock_boot_status = 0;
+	assert(get_boot_mode(&setting) == 0 && mock_boot_reads == 2);
+	assert(set_boot_mode(&setting) == 0 && mock_boot_writes == 2);
+	mock_eeprom.eeprom_read = NULL;
+	mock_eeprom.eeprom_write = NULL;
+}
+
 static void test_group_member_mapping_index(void)
 {
 	struct mapping mappings[] = {
@@ -500,6 +545,7 @@ static void test_board_table(void)
 	assert(board != NULL);
 	assert(get_path(path, "boot_mode", board) >= 0);
 	assert(get_path(path, "missing_gpio", board) == -1);
+	assert(get_boot_mode_offset(0) == -1);
 	assert(get_boot_mode_offset(0x38) == 3);
 	assert(get_boot_mode_offset(0x80) == 7);
 }
@@ -835,6 +881,7 @@ int main(void)
 	test_parameter_strings();
 	test_chip_specification_lookup();
 	test_custom_boot_config();
+	test_boot_eeprom_errors();
 	test_group_member_mapping_index();
 	test_version_compare();
 	test_board_table();

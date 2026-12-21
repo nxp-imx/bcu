@@ -219,17 +219,14 @@ int get_boot_mode_offset(unsigned char boot_mode_pin_bitmask)
 {
 	int offset = 0;
 	unsigned char hex = boot_mode_pin_bitmask;
+
+	if (!hex)
+		return -1;
 	while (hex % 2 == 0)
 	{
 		offset++;
 		hex = hex >> 1;
 	}
-	if (offset > 8)
-	{
-		printf("get_boot_mode_offset: something is wrong with the pin bitmask %x\n", boot_mode_pin_bitmask);
-		return -1;
-	}
-	//printf("offset is %d\n", offset);
 	return offset;
 }
 
