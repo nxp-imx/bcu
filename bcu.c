@@ -1795,7 +1795,6 @@ struct sample_pac_route {
 struct sample_core {
 	struct options_setting *setting;
 	struct board_info *board;
-	int n;
 	int showid_index[MAX_SHOW_ID];
 	int dump_rails[MAX_NUMBER_OF_MAPPING];
 	int num_dump_rails;
@@ -1998,7 +1997,6 @@ static int sample_build_plan(struct sample_core *core)
 		if (mapping->type != power) {
 			continue;
 		}
-		core->n++;
 		leaf = strrchr(mapping->path, '/');
 		group = leaf && leaf != mapping->path && strncmp(leaf, "/pac1934{", 9) == 0 ?
 			extract_parameter_value(leaf + 1, "group") : -1;
@@ -2666,6 +2664,60 @@ static void sample_dump_summary(struct sample_core *core, FILE *fptr)
 	sample_dump_summary_row(core, fptr, SAMPLE_MIN);
 }
 
+static char monitor_range_key(int show_id)
+{
+	if (show_id >= 1 && show_id <= 26)
+		return 'A' + show_id - 1;
+	if (show_id >= 27 && show_id <= 52)
+		return 'a' + show_id - 27;
+	return ' ';
+}
+
+static int monitor_range_rail(const struct sample_core *core, char key)
+{
+	if (key >= 'A' && key <= 'Z')
+		return lookup_power_index(core->showid_index, key - 'A' + 1);
+	if (key >= 'a' && key <= 'z')
+		return lookup_power_index(core->showid_index, key - 'a' + 27);
+	return -1;
+}
+
+enum { RESET_SAMPLE_AVG = 1, RESET_SAMPLE_MINMAX = 2 };
+
+static void reset_sample_statistics(struct sample_core *core, int scope)
+{
+	for (int i = 0; i < core->num_active_rails; i++) {
+		struct rail_stats *stats = &core->stats[core->active_rails[i]];
+
+		if (scope & RESET_SAMPLE_AVG) {
+			stats->cavg = 0;
+			stats->vavg = 0;
+			stats->pavg = 0;
+			stats->data_size = 0;
+		}
+		if (scope & RESET_SAMPLE_MINMAX) {
+			stats->cmin = 99999;
+			stats->vmin = 99999;
+			stats->pmin = 99999;
+			stats->cmax = 0;
+			stats->vmax = 0;
+			stats->pmax = 0;
+		}
+	}
+	for (int i = 0; i < core->num_of_groups; i++) {
+		struct group *group = &core->groups[i];
+
+		if (scope & RESET_SAMPLE_AVG) {
+			group->avg = 0;
+			group->avg_data_size = 0;
+		}
+		if (scope & RESET_SAMPLE_MINMAX) {
+			group->max = 0;
+			group->min = 99999;
+		}
+	}
+}
+
 static int monitor(struct options_setting* setting)
 {
 	if (monitor_install_handler())
@@ -2888,27 +2940,17 @@ static int monitor(struct options_setting* setting)
 			}
 			output_buffer_padding(&frame, "---------------------------------------------------------------------------------------------------------------------------------------------------------", available_width);
 
-			for (int m = 1; m < core.n + 1; m++)
+			for (int r = 0; r < core.num_dump_rails; r++)
 			{
-				int k = lookup_power_index(core.showid_index, m);
-				if (k < 0)
-					continue;
+				int k = core.dump_rails[r];
+				char key = ' ';
+
 				if (core.stats[k].pavg == 0 && times > 5)
 					continue;
 
-				//output_buffer_printf(&frame, "%-10s|",board->mappings[k].name);
-				output_buffer_printf(&frame, "%s", g_vt_default);
 				if (core.sr_level[k] > -1)
-				{
-					if (m < 27)
-						output_buffer_printf(&frame, "%c ", 65 + m - 1);//print corresponding letters, core.start with A
-					else
-						output_buffer_printf(&frame, "%c ", 97 + m - 27);//print corresponding letters, core.start with a
-				}
-				else
-				{
-					output_buffer_printf(&frame, "  ");
-				}
+					key = monitor_range_key(board->mappings[k].initinfo);
+				output_buffer_printf(&frame, "%s%c ", g_vt_default, key);
 
 				if (core.range_level[k] == 0x01 || core.range_level[k] == 0x11)
 					output_buffer_printf(&frame, "*");
@@ -3130,58 +3172,15 @@ static int monitor(struct options_setting* setting)
 			switch (hotkey_index)
 			{
 			case 1:
-				for (int k = 0; k < core.n; k++)
-				{
-					core.stats[k].cavg = 0;
-					core.stats[k].vavg = 0;
-					core.stats[k].pavg = 0;
-					core.stats[k].data_size = 0;
-				}
-				for (int k = 0; k < core.num_of_groups; k++)
-				{
-					core.groups[k].avg = 0;
-					core.groups[k].avg_data_size = 0;
-				}
+				reset_sample_statistics(&core, RESET_SAMPLE_AVG);
 				get_msecond(&avgstart);
 				break;
 			case 2:
-				for (int k = 0; k < core.n; k++)
-				{
-					core.stats[k].cmin = 99999;
-					core.stats[k].vmin = 99999;
-					core.stats[k].pmin = 99999;
-					core.stats[k].cmax = 0;
-					core.stats[k].vmax = 0;
-					core.stats[k].pmax = 0;
-				}
-				for (int k = 0; k < core.num_of_groups; k++)
-				{
-					core.groups[k].max = 0;
-					core.groups[k].min = 99999;
-				}
+				reset_sample_statistics(&core, RESET_SAMPLE_MINMAX);
 				get_msecond(&maxminstart);
 				break;
 			case 3:
-				for (int k = 0; k < core.n; k++)
-				{
-					core.stats[k].cavg = 0;
-					core.stats[k].vavg = 0;
-					core.stats[k].pavg = 0;
-					core.stats[k].data_size = 0;
-					core.stats[k].cmin = 99999;
-					core.stats[k].vmin = 99999;
-					core.stats[k].pmin = 99999;
-					core.stats[k].cmax = 0;
-					core.stats[k].vmax = 0;
-					core.stats[k].pmax = 0;
-				}
-				for (int k = 0; k < core.num_of_groups; k++)
-				{
-					core.groups[k].avg = 0;
-					core.groups[k].avg_data_size = 0;
-					core.groups[k].max = 0;
-					core.groups[k].min = 99999;
-				}
+				reset_sample_statistics(&core, RESET_SAMPLE_AVG | RESET_SAMPLE_MINMAX);
 				get_msecond(&maxminstart);
 				avgstart = maxminstart;
 				break;
@@ -3222,20 +3221,7 @@ static int monitor(struct options_setting* setting)
 				msleep(300); //wait PMIC power on
 
 				printf("reset Avg/Max/Min values%s\n", g_vt_clear_line);
-				//reset AVG/MIN/MAX
-				for (int k = 0; k < core.n; k++)
-				{
-					core.stats[k].cavg = 0;
-					core.stats[k].vavg = 0;
-					core.stats[k].pavg = 0;
-					core.stats[k].data_size = 0;
-					core.stats[k].cmin = 99999;
-					core.stats[k].vmin = 99999;
-					core.stats[k].pmin = 99999;
-					core.stats[k].cmax = 0;
-					core.stats[k].vmax = 0;
-					core.stats[k].pmax = 0;
-				}
+				reset_sample_statistics(&core, RESET_SAMPLE_AVG | RESET_SAMPLE_MINMAX);
 				get_msecond(&maxminstart);
 				avgstart = maxminstart;
 				core.reset_flag = 1;
@@ -3275,17 +3261,10 @@ static int monitor(struct options_setting* setting)
 				goto err_out;
 		}
 
-		if (isalpha((unsigned char)ch) && setting->rangefixed == 0 && !setting->nodisplay)
+		if (setting->rangefixed == 0 && !setting->nodisplay)
 		{
-			int sr_index;
-			// ch = toupper(ch);
-			ch = (int)ch - 64;
-			if (ch < 27)
-				sr_index = lookup_power_index(core.showid_index, (int)ch);//is the ascii code for letter A
-			else
-			{
-				sr_index = lookup_power_index(core.showid_index, (int)ch - 32 + 26);//is the ascii code for letter a
-			}
+			int sr_index = monitor_range_rail(&core, ch);
+
 			if (sr_index >= 0 && sample_toggle_range(&core, sr_index)) {
 				goto err_out;
 			}

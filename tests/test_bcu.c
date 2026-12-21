@@ -1219,6 +1219,9 @@ static void test_sample_csv(void)
 
 	assert(file);
 	sample_build_show_order(&core);
+	assert(core.num_dump_rails == 2 && core.dump_rails[0] == 3 && core.dump_rails[1] == 0);
+	assert(monitor_range_key(7) == 'G' && monitor_range_key(UCHAR_MAX) == ' ');
+	assert(monitor_range_rail(&core, 'G') == 3 && monitor_range_rail(&core, 'A') == -1);
 	strcpy(core.groups[0].name, "CPU,\"clusters\"");
 	core.groups[0].sum = 5.5;
 	core.groups[0].avg = 6.0;
@@ -1263,6 +1266,12 @@ static void test_sample_csv(void)
 	expect_csv_line(file, "2,5.000000,1.000000,5.000000,2.000000,0.250000,0.500000,5.500000\n");
 	assert(fgetc(file) == EOF);
 	assert(fclose(file) == 0);
+	core.active_rails[0] = 3;
+	core.num_active_rails = 1;
+	reset_sample_statistics(&core, RESET_SAMPLE_AVG | RESET_SAMPLE_MINMAX);
+	assert(core.stats[3].cavg == 0 && core.stats[3].cmax == 0);
+	assert(core.stats[0].cavg == 250 && core.stats[0].cmax == 400);
+	assert(core.groups[0].avg == 0 && core.groups[0].max == 0);
 	mock_clock = time;
 	GV_MONITOR_TERMINATED = terminated;
 }
