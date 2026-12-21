@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include <assert.h>
+#include <unistd.h>
 
 /* Stub the FTDI transport used by the transaction driver. */
 #define ft_write test_i2c_ft_write
@@ -126,7 +127,19 @@ static void test_channel_ownership(void)
 static void test_sensor_device_headers(void)
 {
 	struct ptc_device *ptc = ptc_revA_create("ptc_revA{addr=0x57}", NULL);
-	struct temp_device *temp = pct2075_create("pct2075{addr=0x48}", NULL);
+	struct temp_device *temp;
+	FILE *output = tmpfile();
+	int saved_stdout = dup(STDOUT_FILENO);
+
+	/* The monitor may recreate this device on every sample. */
+	assert(output && saved_stdout >= 0 && fflush(stdout) == 0);
+	assert(dup2(fileno(output), STDOUT_FILENO) == STDOUT_FILENO);
+	temp = pct2075_create("pct2075{addr=0x48}", NULL);
+	assert(fflush(stdout) == 0);
+	assert(dup2(saved_stdout, STDOUT_FILENO) == STDOUT_FILENO);
+	assert(close(saved_stdout) == 0);
+	assert(fseek(output, 0, SEEK_END) == 0 && ftell(output) == 0);
+	assert(fclose(output) == 0);
 
 	assert(ptc && !ptc->device.parent && !ptc->device.child && !ptc->device.free);
 	assert(temp && !temp->device.parent && !temp->device.child && !temp->device.free);
