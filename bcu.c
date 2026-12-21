@@ -3573,18 +3573,87 @@ int check_board_eeprom(struct board_info* board, int retmode)
 
 int find_board_by_eeprom(struct options_setting* setting)
 {
-	int status, i;
-
-	for (i = 0; i < num_of_boards; i++)
-	{
-		strcpy(setting->board, board_list[i].name);
-		// struct board_info* board=get_board(setting->board);
+	for (int i = 0; i < num_of_boards; i++) {
 		struct board_info* board = get_board_by_id(i);
-		status = check_board_eeprom(board, 0);
+		int status = check_board_eeprom(board, 0);
+
+		if (status == 0)
+			strcpy(setting->board, board->name);
 		if (status != -1)
 			return status;
 	}
 
+	return -1;
+}
+
+static int select_auto_board(struct options_setting *setting, int selection)
+{
+	char ids[MAX_NUMBER_OF_USB_DEVICES][MAX_LOCATION_ID_LENGTH] = {0};
+	int count = 0, match = -1;
+	struct board_info *board;
+
+	if (selection == NO_BOARD_AND_ID || selection == NO_ID) {
+		ft_list_devices(ids, &count, LIST_DEVICE_MODE_OUTPUT);
+		if (count < 1 || count > MAX_NUMBER_OF_USB_DEVICES) {
+			fprintf(stderr, "Could not enumerate FTDI boards.\n");
+			return -1;
+		}
+		if (selection == NO_BOARD_AND_ID && count > 1) {
+			fprintf(stderr, "Multiple FTDI boards found; specify -board= or -id=.\n");
+			return -1;
+		}
+	}
+
+	if (selection == NO_ID) {
+		board = get_board(setting->board);
+		if (!board)
+			return -1;
+		/* The model is explicit and the only device is unambiguous. */
+		if (count == 1 && ids[0][0]) {
+			strcpy(GV_LOCATION_ID, ids[0]);
+			return 0;
+		}
+
+		for (int i = 0; i < count; i++) {
+			int status;
+
+			if (!ids[i][0])
+				goto unclear;
+			strcpy(GV_LOCATION_ID, ids[i]);
+			status = check_board_eeprom(board, 0);
+			if (status == -1)
+				continue;
+			if (status || match >= 0)
+				goto unclear;
+			match = i;
+		}
+		if (match < 0)
+			goto unclear;
+		strcpy(GV_LOCATION_ID, ids[match]);
+	} else if (selection == NO_BOARD || selection == NO_BOARD_AND_ID) {
+		if (selection == NO_BOARD_AND_ID) {
+			if (!ids[0][0])
+				goto unclear;
+			strcpy(GV_LOCATION_ID, ids[0]);
+		}
+		if (find_board_by_eeprom(setting)) {
+			fprintf(stderr, "Could not identify the board at %s; specify -board=.\n",
+				GV_LOCATION_ID);
+			if (selection == NO_BOARD_AND_ID)
+				GV_LOCATION_ID[0] = '\0';
+			return -1;
+		}
+	} else {
+		return 0;
+	}
+
+	printf("Auto recognized the board %s on location_id=%s\n",
+	       setting->board, GV_LOCATION_ID);
+	return 0;
+
+unclear:
+	GV_LOCATION_ID[0] = '\0';
+	fprintf(stderr, "Could not select a unique FTDI board; specify -id=.\n");
 	return -1;
 }
 
@@ -3992,149 +4061,9 @@ int main(int argc, char** argv)
 	memset(&setting, 0, sizeof(struct options_setting));//initialized to zero
 	set_options_default(&setting);
 
-	int board_num = 0;
-	char location_id_str[MAX_NUMBER_OF_USB_DEVICES][MAX_LOCATION_ID_LENGTH];
-	int find_id = -1;
-	char origin_board_name[100];
-	unsigned int find_board_count = 0;
-
-	switch (parse_board_id_options(argc, argv, &setting))
-	{
-	case -1:
+	int selection = parse_board_id_options(argc, argv, &setting);
+	if (selection < 0 || select_auto_board(&setting, selection))
 		return EXIT_FAILURE;
-	case NO_BOARD_AND_ID:
-		ft_list_devices(location_id_str, &board_num, LIST_DEVICE_MODE_OUTPUT);
-
-		if (board_num > 1)
-		{
-			printf("There are %d boards on this host. Please add [-board=] or [-id=] option.\n", board_num);
-			for (int j = 0; j < board_num; j++)
-			{
-				strcpy(GV_LOCATION_ID, location_id_str[j]);
-				switch (find_board_by_eeprom(&setting))
-				{
-				case 0:
-					printf("Auto recognized the board %s is on location_id=%s\n", setting.board, GV_LOCATION_ID);
-					break;
-				case -1:
-				{
-					printf("Can't auto recognize the board on location_id=%s...\n", GV_LOCATION_ID);
-					// strcpy(setting.board, "");
-				}break;
-				case -2:
-				{
-					printf("Can't open FTDI channel on location_id=%s...\n", GV_LOCATION_ID);
-					return -2;
-				}break;
-				
-				default:
-					break;
-				}
-			}
-
-			return -1;
-		}
-		else
-		{
-			switch (find_board_by_eeprom(&setting))
-			{
-			case 0:
-				printf("Auto recognized the board: %s\n", setting.board);
-				break;
-			case -1:
-			{
-				printf("Can't auto recognize the board...Please try to add [-board=] option.\n");
-				return -2;
-				// printf("For now, only 8MPLUSLPD4-CPU don't have eeprom. Assuming use \"imx8mpevk\"...\n");
-				// printf("Please also notice if there is any other board connected to this host.\n");
-				// printf("Try \"bcu lsftdi\" to find the right -id=...\n");
-				// strcpy(setting.board, "imx8mpevk");
-			}break;
-			case -2:
-			{
-				printf("Can't open FTDI channel...Please try to add [-board=] option.\n");
-				return -2;
-			}break;
-			
-			default:
-				break;
-			}
-		}
-		break;
-	case NO_BOARD:
-		switch (find_board_by_eeprom(&setting))
-		{
-		case 0:
-			printf("Auto recognized the board %s is on location_id=%s\n", setting.board, GV_LOCATION_ID);
-			break;
-		case -1:
-		{
-			printf("Can't auto recognize the board on location_id=%s...\n", GV_LOCATION_ID);
-			// strcpy(setting.board, "");
-		}break;
-		case -2:
-		{
-			printf("Can't open FTDI channel on location_id=%s...\n", GV_LOCATION_ID);
-			return -2;
-		}break;
-		
-		default:
-			break;
-		}
-		break;
-	case NO_ID:
-		strcpy(origin_board_name, setting.board);
-
-		ft_list_devices(location_id_str, &board_num, LIST_DEVICE_MODE_OUTPUT);
-
-		if (board_num > 1 && strcmp(origin_board_name, "imx8mpevk"))
-		{
-			for (int j = 0; j < board_num; j++)
-			{
-				strcpy(GV_LOCATION_ID, location_id_str[j]);
-				switch (find_board_by_eeprom(&setting))
-				{
-				case 0:
-					if (strcmp(origin_board_name, setting.board) == 0)
-					{
-						printf("Auto recognized the board %s is on location_id=%s\n", setting.board, GV_LOCATION_ID);
-						find_board_count++;
-						find_id = j;
-					}
-					// printf("Auto recognized the board: %s\n", setting.board);
-					break;
-				case -1:
-				{
-					printf("Can't auto recognize the board on location_id=%s...\n", GV_LOCATION_ID);
-					// strcpy(setting.board, "");
-				}break;
-				case -2:
-				{
-					printf("Can't open FTDI channel...Please try to add [-board=] option.\n");
-					return -2;
-				}break;
-				
-				default:
-					break;
-				}
-			}
-			if (find_board_count > 1)
-			{
-				printf("There are %d boards named %s. Please add [-id=] option.\n", find_board_count, origin_board_name);
-				return -1;
-			}
-			else
-			{
-				if (find_id >= 0)
-					strcpy(GV_LOCATION_ID, location_id_str[find_id]);
-			}
-			strcpy(setting.board, origin_board_name);
-		}
-		break;
-	case NO_USE_AUTO_FIND:
-	default:
-		break;
-	}
 
 	if (parse_options(cmd, argc, argv, &setting) == -1) {
 		free(setting.dumpname);

@@ -5,6 +5,7 @@
 #define build_device_linkedlist_smart test_build_device_linkedlist_smart
 #define free_device_linkedlist_backward test_free_device_linkedlist_backward
 #define ft4232h_i2c_remove_all test_ft4232h_i2c_remove_all
+#define ft_list_devices test_ft_list_devices
 #define bcu_eeprom_checkboard test_bcu_eeprom_checkboard
 #define clock_gettime test_clock_gettime
 #define msleep test_msleep
@@ -15,6 +16,7 @@
 #undef build_device_linkedlist_smart
 #undef free_device_linkedlist_backward
 #undef ft4232h_i2c_remove_all
+#undef ft_list_devices
 #undef bcu_eeprom_checkboard
 #undef clock_gettime
 #undef msleep
@@ -26,6 +28,8 @@ static struct eeprom_device mock_eeprom;
 static int mock_build_fails;
 static int mock_build_calls;
 static int mock_probe_status;
+static int mock_id_count, mock_id_matches[2];
+static const char *const mock_ids[] = {"1-2.1", "1-2.2"};
 
 static uint64_t mock_clock, mock_sleep;
 static int mock_path_changes, mock_io_us, mock_read_fail;
@@ -168,11 +172,26 @@ void test_ft4232h_i2c_remove_all(int enable_handler)
 	(void)enable_handler;
 }
 
+void test_ft_list_devices(char ids[][MAX_LOCATION_ID_LENGTH], int *count, int mode)
+{
+	assert(mode == LIST_DEVICE_MODE_OUTPUT);
+	*count = mock_id_count;
+	for (int i = 0; i < *count; i++)
+		strcpy(ids[i], mock_ids[i]);
+}
+
 int test_bcu_eeprom_checkboard(struct eeprom_device *device,
 			     struct ftdi_eeprom_user_area *data)
 {
 	assert(device == &mock_eeprom);
 	assert(data != NULL);
+	if (mock_id_count) {
+		for (int i = 0; i < mock_id_count; i++) {
+			if (strcmp(GV_LOCATION_ID, mock_ids[i]) == 0)
+				return mock_id_matches[i] && data == get_board("imx91qsb")->eeprom_data ? 0 : -1;
+		}
+		assert(0);
+	}
 	return mock_probe_status;
 }
 
@@ -254,6 +273,41 @@ static void test_optional_board_eeprom(void)
 	assert(check_board_eeprom(&board, 1) == -2);
 	assert(check_board_eeprom(&board, 0) == -2);
 	mock_build_fails = 0;
+}
+
+static void test_auto_board_selection(void)
+{
+	struct options_setting setting = {0};
+
+	strcpy(setting.board, "imx91qsb");
+	assert(select_auto_board(&setting, NO_ID) < 0);
+	mock_id_count = 2;
+	assert(select_auto_board(&setting, NO_ID) < 0);
+	assert(GV_LOCATION_ID[0] == '\0');
+	mock_id_matches[0] = 1;
+	assert(select_auto_board(&setting, NO_ID) == 0);
+	assert(strcmp(GV_LOCATION_ID, mock_ids[0]) == 0);
+	mock_id_matches[1] = 1;
+	assert(select_auto_board(&setting, NO_ID) < 0);
+	assert(GV_LOCATION_ID[0] == '\0');
+	assert(strcmp(setting.board, "imx91qsb") == 0);
+	strcpy(setting.board, "imx8mpevk");
+	assert(select_auto_board(&setting, NO_ID) < 0);
+	assert(GV_LOCATION_ID[0] == '\0');
+	assert(select_auto_board(&setting, NO_BOARD_AND_ID) < 0);
+	mock_id_count = 1;
+	assert(select_auto_board(&setting, NO_ID) == 0);
+	assert(strcmp(GV_LOCATION_ID, mock_ids[0]) == 0);
+	setting.board[0] = '\0';
+	mock_id_matches[0] = 0;
+	assert(select_auto_board(&setting, NO_BOARD) < 0);
+	assert(setting.board[0] == '\0');
+	mock_id_matches[0] = 1;
+	assert(select_auto_board(&setting, NO_BOARD_AND_ID) == 0);
+	assert(strcmp(setting.board, "imx91qsb") == 0);
+
+	mock_id_count = 0;
+	GV_LOCATION_ID[0] = '\0';
 }
 
 static void test_parameter_strings(void)
@@ -630,6 +684,7 @@ int main(void)
 	test_board_lookup();
 	test_option_string_bounds();
 	test_optional_board_eeprom();
+	test_auto_board_selection();
 	test_parameter_strings();
 	test_chip_specification_lookup();
 	test_custom_boot_config();
