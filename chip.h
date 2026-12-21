@@ -158,9 +158,9 @@ enum eeprom_type {
 
 struct at24cxx {
 	struct eeprom_device eeprom_device;
-	// int channel; //indicate which i2c channel to choose
 	int addr;
 	int type;
+	unsigned int capacity;
 };
 int at24cxx_erase(void* at24cxx);
 int at24cxx_read(void* at24cxx, unsigned char* data_buffer, unsigned int startaddr, int size, unsigned char* sn_buf);

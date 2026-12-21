@@ -310,6 +310,75 @@ static void test_muxes(struct i2c_device *bus)
 	}
 }
 
+static struct {
+	int steps, fail_at, stops, stop_status, reads, writes;
+} at24_io;
+
+static int at24_start(void *bus)
+{
+	(void)bus;
+	return ++at24_io.steps == at24_io.fail_at ? -1 : 0;
+}
+
+static int at24_stop(void *bus)
+{
+	(void)bus;
+	at24_io.stops++;
+	return at24_io.stop_status;
+}
+
+static int at24_write(void *bus, unsigned char data, int type)
+{
+	(void)data;
+	assert(type == I2C_TYPE_AT24);
+	at24_io.writes++;
+	return at24_start(bus);
+}
+
+static int at24_read(void *bus, unsigned char *data, int nack, int type)
+{
+	int status = at24_start(bus);
+
+	assert(type == I2C_TYPE_AT24 && nack == (at24_io.reads != 0));
+	at24_io.reads++;
+	if (!status)
+		*data = 0x55;
+	return status;
+}
+
+static void test_at24_errors(void)
+{
+	struct i2c_device bus = {
+		.i2c_start = at24_start, .i2c_stop = at24_stop,
+		.i2c_write = at24_write, .i2c_read = at24_read,
+	};
+	struct at24cxx *at24 = at24cxx_create("at24cxx{addr=0x50;type=0}", &bus);
+	unsigned char data[2] = {0};
+
+	assert(at24);
+	/* Every failure, including a failed repeated START, still ends in STOP. */
+	for (int i = 1; i <= 7; i++) {
+		memset(&at24_io, 0, sizeof(at24_io));
+		at24_io.fail_at = i;
+		assert(at24cxx_read(at24, data, 0, sizeof(data), NULL) < 0);
+		assert(at24_io.steps == i && at24_io.stops == 1);
+	}
+	memset(&at24_io, 0, sizeof(at24_io));
+	at24_io.fail_at = 4; /* First data byte. Do not start a later page. */
+	assert(at24cxx_write(at24, data, 7, sizeof(data), NULL) < 0);
+	assert(at24_io.steps == 4 && at24_io.stops == 1 && at24_io.writes == 3);
+	memset(&at24_io, 0, sizeof(at24_io));
+	at24_io.stop_status = -1;
+	assert(at24cxx_write(at24, data, 7, sizeof(data), NULL) < 0);
+	assert(at24_io.stops == 1);
+	memset(&at24_io, 0, sizeof(at24_io));
+	assert(at24cxx_write(at24, data, 255, sizeof(data), NULL) < 0);
+	assert(at24_io.steps == 0 && at24_io.stops == 0);
+	assert(at24cxx_write(at24, data, 7, sizeof(data), NULL) == 0);
+	assert(at24_io.stops == 2 && at24_io.writes == 6);
+	free(at24);
+}
+
 void test_i2c_transactions(void)
 {
 	struct ft4232h bus = {
@@ -366,5 +435,6 @@ void test_i2c_transactions(void)
 	expect_io(RETRIED, 1);
 
 	test_muxes(&bus.i2c_device);
+	test_at24_errors();
 	free(pac);
 }

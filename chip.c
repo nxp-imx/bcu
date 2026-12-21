@@ -66,6 +66,13 @@ struct name_and_init_func chip_list[] =
 };
 int num_of_chips = sizeof(chip_list) / sizeof(struct name_and_init_func);
 
+static int i2c_finish(struct i2c_device *bus, int status)
+{
+	int stop_status = bus->i2c_stop(bus);
+
+	return status ? status : stop_status;
+}
+
 //////////////////////////PTC_revA//////////////////////////////////
 void *ptc_revA_create(char *chip_specification, void *parent)
 {
@@ -294,13 +301,19 @@ void* at24cxx_create(char* chip_specification, void* parent)
 		return NULL;
 	}
 	at24->eeprom_device.device.parent = parent;
+	at24->eeprom_device.device.free = NULL;
 	at24->eeprom_device.eeprom_erase = at24cxx_erase;
 	at24->eeprom_device.eeprom_read = at24cxx_read;
 	at24->eeprom_device.eeprom_write = at24cxx_write;
 	at24->eeprom_device.eeprom_check_board = at24cxx_check_board;
 	at24->addr = extract_parameter_value(chip_specification, "addr");
 	at24->type = extract_parameter_value(chip_specification, "type");
-	//printf("AT24CXX created!\n");
+	if (at24->addr < 0 || at24->addr > 0x7f ||
+	    (at24->type != EEPROM_TYPE_AT24C02 && at24->type != EEPROM_TYPE_AT24C32)) {
+		free(at24);
+		return NULL;
+	}
+	at24->capacity = at24->type == EEPROM_TYPE_AT24C32 ? 4096 : 256;
 	return at24;
 }
 
@@ -314,81 +327,68 @@ int at24cxx_erase(void* at24cxx)
 	return at24cxx_write(at24cxx, buf, 0, 64, NULL);
 }
 
+static int at24cxx_set_address(struct at24cxx *at24, struct i2c_device *bus,
+			       unsigned int addr)
+{
+	if (bus->i2c_write(bus, at24->addr << 1, I2C_TYPE_AT24))
+		return -10;
+	if (at24->type == EEPROM_TYPE_AT24C32 && bus->i2c_write(bus, addr >> 8, I2C_TYPE_AT24))
+		return -1;
+	return bus->i2c_write(bus, (unsigned char)addr, I2C_TYPE_AT24);
+}
+
 int at24cxx_read(void* at24cxx, unsigned char* data_buffer, unsigned int startaddr, int size, unsigned char* sn_buf)
 {
-	struct at24cxx* at24 = at24cxx;
-	struct i2c_device* parent = (void*)at24->eeprom_device.device.parent;
-	char addr_plus_write = (at24->addr) << 1;
-	char addr_plus_read = (at24->addr << 1) + 1;
+	struct at24cxx *at24 = at24cxx;
+	struct i2c_device *bus = (void *)at24->eeprom_device.device.parent;
+	int status;
 
-	(void)sn_buf;
-	int status, i = 0;
+	if (!data_buffer || size < 1 || startaddr >= at24->capacity ||
+	    (unsigned int)size > at24->capacity - startaddr)
+		return -1;
+	if (sn_buf)
+		sn_buf[0] = '\0'; /* The AT24 devices have no USB serial number. */
 
-	parent->i2c_start(parent);
-	status = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_AT24);
-	if (status)
-	{
-		// printf("oh no! no ack received!\n");
-		return -10;
-	}
-	if (at24->type == EEPROM_TYPE_AT24C32) {
-		status = parent->i2c_write(parent, 0, I2C_TYPE_AT24);
-		if (status)
-			return -10;
-	}
-	status = parent->i2c_write(parent, startaddr, I2C_TYPE_AT24);
-	if (status)
-		return -10;
-	parent->i2c_start(parent);
-	status = parent->i2c_write(parent, addr_plus_read, I2C_TYPE_AT24);
-	if (status)
-		return -10;
-	for (i = 0; i < size - 1; i++)
-		parent->i2c_read(parent, &data_buffer[i], 0, I2C_TYPE_AT24);
-	parent->i2c_read(parent, &data_buffer[i], 1, I2C_TYPE_AT24);
-	parent->i2c_stop(parent);
-
-	msleep(10);
-
-	return 0;
+	status = bus->i2c_start(bus);
+	if (!status)
+		status = at24cxx_set_address(at24, bus, startaddr);
+	if (!status)
+		status = bus->i2c_start(bus);
+	if (!status)
+		status = bus->i2c_write(bus, (at24->addr << 1) | 1, I2C_TYPE_AT24);
+	for (int i = 0; !status && i < size; i++)
+		status = bus->i2c_read(bus, &data_buffer[i], i == size - 1, I2C_TYPE_AT24);
+	status = i2c_finish(bus, status);
+	if (!status)
+		msleep(10);
+	return status;
 }
 
 int at24cxx_write(void* at24cxx, unsigned char* data_buffer, unsigned int startaddr, int size, unsigned char* sn_buf)
 {
-	struct at24cxx* at24 = at24cxx;
-	struct i2c_device* parent = (void*)at24->eeprom_device.device.parent;
-	char addr_plus_write = (at24->addr) << 1;
-	int status, i = 0;
+	struct at24cxx *at24 = at24cxx;
+	struct i2c_device *bus = (void *)at24->eeprom_device.device.parent;
+	int i = 0;
 
 	(void)sn_buf;
+	if (!data_buffer || size < 1 || startaddr >= at24->capacity ||
+	    (unsigned int)size > at24->capacity - startaddr)
+		return -1;
 
-	parent->i2c_start(parent);
-	status = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_AT24);
-	if (status)
-	{
-		// printf("oh no! no ack received!\n");
-		return -10;
-	}
-	if (at24->type == EEPROM_TYPE_AT24C32)
-		parent->i2c_write(parent, 0, I2C_TYPE_AT24);
-	parent->i2c_write(parent, startaddr, I2C_TYPE_AT24);
-	for (i = 0; i < size; i++)
-	{
-		if (i != 0 && (startaddr + i) % 8 == 0)//AT24C02每8字节换页
-		{
-			parent->i2c_stop(parent);
-			msleep(10);
-			parent->i2c_start(parent);
-			parent->i2c_write(parent, addr_plus_write, I2C_TYPE_AT24);
-			if (at24->type == EEPROM_TYPE_AT24C32)
-				parent->i2c_write(parent, 0, I2C_TYPE_AT24);
-			parent->i2c_write(parent, startaddr + i, I2C_TYPE_AT24);
-		}
-		parent->i2c_write(parent, data_buffer[i], I2C_TYPE_AT24);
-	}
-	parent->i2c_stop(parent);
+	while (i < size) {
+		/* Keep the existing eight-byte page limit and write-cycle delay. */
+		int len = 8 - (startaddr + i) % 8;
+		int status = bus->i2c_start(bus);
 
-	msleep(10);
+		if (!status)
+			status = at24cxx_set_address(at24, bus, startaddr + i);
+		for (; !status && i < size && len > 0; i++, len--)
+			status = bus->i2c_write(bus, data_buffer[i], I2C_TYPE_AT24);
+		status = i2c_finish(bus, status);
+		if (status)
+			return status;
+		msleep(10);
+	}
 
 	return 0;
 }
@@ -396,33 +396,37 @@ int at24cxx_write(void* at24cxx, unsigned char* data_buffer, unsigned int starta
 int at24cxx_check_board(void* at24cxx)
 {
 	struct at24cxx* at24 = at24cxx;
-	struct i2c_device* parent = (void*)at24->eeprom_device.device.parent;
-	char addr_plus_write = (at24->addr) << 1;
+	struct i2c_device *bus = (void *)at24->eeprom_device.device.parent;
+	int status = bus->i2c_start(bus);
 
-	//refresh the powerister
-	parent->i2c_start(parent);
-	if(parent->i2c_write(parent, addr_plus_write, I2C_TYPE_AT24))
-	{
-		parent->i2c_stop(parent);
-		// printf("pac 1934 failure get ack\n");
-		return -1;
-	}
-	else
-	{
-		parent->i2c_stop(parent);
-		return 0;
-	}
+	if (!status)
+		status = bus->i2c_write(bus, at24->addr << 1, I2C_TYPE_AT24);
+	return i2c_finish(bus, status);
 }
 
 //////////////////////////24c01 S32N79RDB RCON//////////////////////////////////
 void* at24c01_s32n79_rcon_create(char* chip_specification, void* parent)
 {
-	// get access to the EEPROM via the level translator. Disable EN_CNTL_I2C
-	struct gpio_expander* pcal = pcal9555a_create("pcal9555a{addr=0x25;port=0;pin_bitmask=0x0C;opendrain=0}", parent);
-	pcal->gpio_device.gpio_write(&pcal->gpio_device, 0x08);
-	msleep(100); // stabilize the line.
+	struct at24cxx *at24 = at24cxx_create(chip_specification, parent);
+	struct gpio_expander *pcal;
+	int status;
 
-	struct at24cxx* at24 = at24cxx_create(chip_specification, parent);
+	if (!at24)
+		return NULL;
+	at24->capacity = 128;
+	/* Enable the EEPROM level translator and disable EN_CNTL_I2C. */
+	pcal = pcal9555a_create("pcal9555a{addr=0x25;port=0;pin_bitmask=0x0C;opendrain=0}", parent);
+	if (!pcal) {
+		free(at24);
+		return NULL;
+	}
+	status = pcal->gpio_device.gpio_write(&pcal->gpio_device, 0x08);
+	free(pcal);
+	if (status) {
+		free(at24);
+		return NULL;
+	}
+	msleep(100); /* Let the line settle. */
 	return at24;
 }
 
