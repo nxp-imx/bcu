@@ -3344,15 +3344,20 @@ err_out:
 #define SERVER_TIMESTAMP_SIZE 32
 #define SERVER_ACCEPT_POLL_MS 100
 #define SERVER_SEND_TIMEOUT_US 2000000ULL
+#define SERVER_SHUTDOWN_TIMEOUT_MS 250
 
 #ifdef _WIN32
 typedef SOCKET server_socket;
 typedef int server_socklen;
 #define SERVER_INVALID_SOCKET INVALID_SOCKET
+#define SERVER_SHUT_WR SD_SEND
+#define SERVER_GRACEFUL_EXIT 1
 #else
 typedef int server_socket;
 typedef socklen_t server_socklen;
 #define SERVER_INVALID_SOCKET (-1)
+#define SERVER_SHUT_WR SHUT_WR
+#define SERVER_GRACEFUL_EXIT 0
 #endif
 
 enum server_request {
@@ -3469,6 +3474,29 @@ static int server_set_nonblocking(server_socket socket)
 
 	return flags < 0 ? -1 : fcntl(socket, F_SETFL, flags | O_NONBLOCK);
 #endif
+}
+
+static int server_configure_listener(server_socket socket)
+{
+#ifdef _WIN32
+	BOOL enabled = TRUE;
+	const int option = SO_EXCLUSIVEADDRUSE;
+	const char *name = "set SO_EXCLUSIVEADDRUSE";
+#else
+	int enabled = 1;
+	const int option = SO_REUSEADDR;
+	const char *name = "set SO_REUSEADDR";
+#endif
+
+	if (server_set_nonblocking(socket)) {
+		server_report_socket_error("set listener nonblocking", server_socket_error());
+		return -1;
+	}
+	if (setsockopt(socket, SOL_SOCKET, option, (const char *)&enabled, sizeof(enabled))) {
+		server_report_socket_error(name, server_socket_error());
+		return -1;
+	}
+	return 0;
 }
 
 static int server_configure_client(server_socket socket)
@@ -3678,22 +3706,26 @@ static enum server_client_status server_service_client(struct server_client *cli
 	return server_send_response(client);
 }
 
-static int server_wait_listener(server_socket listener)
+static int server_wait_readable(server_socket socket, int timeout_ms)
 {
-	int status;
-
 #ifdef _WIN32
 	fd_set reads;
-	struct timeval timeout = {0, SERVER_ACCEPT_POLL_MS * 1000};
+	struct timeval timeout = {timeout_ms / 1000, (timeout_ms % 1000) * 1000};
 
 	FD_ZERO(&reads);
-	FD_SET(listener, &reads);
-	status = select(0, &reads, NULL, NULL, &timeout);
+	FD_SET(socket, &reads);
+	return select(0, &reads, NULL, NULL, &timeout);
 #else
-	struct pollfd watch = {.fd = listener, .events = POLLIN};
+	struct pollfd watch = {.fd = socket, .events = POLLIN};
 
-	status = poll(&watch, 1, SERVER_ACCEPT_POLL_MS);
+	return poll(&watch, 1, timeout_ms);
 #endif
+}
+
+static int server_wait_listener(server_socket listener)
+{
+	int status = server_wait_readable(listener, SERVER_ACCEPT_POLL_MS);
+
 	if (status < 0) {
 		int error = server_socket_error();
 
@@ -3702,6 +3734,30 @@ static int server_wait_listener(server_socket listener)
 		server_report_socket_error("wait for connection", error);
 	}
 	return status;
+}
+
+static void server_shutdown_client(server_socket socket, int timeout_ms)
+{
+	uint64_t now, deadline;
+	char buf[256];
+
+	if (socket == SERVER_INVALID_SOCKET || server_set_nonblocking(socket) ||
+	    shutdown(socket, SERVER_SHUT_WR)) {
+		return;
+	}
+	deadline = sample_time_us() + (uint64_t)timeout_ms * 1000;
+	while ((now = sample_time_us()) < deadline) {
+		int wait_ms = (int)((deadline - now + 999) / 1000);
+		int n;
+
+		if (server_wait_readable(socket, wait_ms) <= 0) {
+			break;
+		}
+		n = (int)recv(socket, buf, sizeof(buf), 0);
+		if (!n || (n < 0 && !server_socket_try_again(server_socket_error()))) {
+			break;
+		}
+	}
 }
 
 static int server_accept_try_again(int error)
@@ -3833,6 +3889,10 @@ static int server_capture(server_socket listener, unsigned int port,
 		}
 	}
 out:
+	/* Winsock may keep the exclusive port reserved while a client is active. */
+	if (SERVER_GRACEFUL_EXIT && !ret) {
+		server_shutdown_client(client.socket, SERVER_SHUTDOWN_TIMEOUT_MS);
+	}
 	server_close_client(&client, &core);
 	if (dump && fclose(dump)) {
 		perror(setting->dumpname);
@@ -3852,7 +3912,7 @@ static int server_monitor(struct options_setting *setting)
 	struct board_info *board = get_board(setting->board);
 	struct sockaddr_in server_addr = {0};
 	server_socket listener = SERVER_INVALID_SOCKET;
-	int reuse = 1, ret = -1;
+	int ret = -1;
 
 	setting->no_release_pins = 1;
 	if (!board)
@@ -3872,17 +3932,12 @@ static int server_monitor(struct options_setting *setting)
 		server_report_socket_error("socket", server_socket_error());
 		goto out;
 	}
-	if (server_set_nonblocking(listener)) {
-		server_report_socket_error("set listener nonblocking", server_socket_error());
+	if (server_configure_listener(listener)) {
 		goto out;
 	}
 	server_addr.sin_family = AF_INET;
 	server_addr.sin_port = htons(PORT);
 	server_addr.sin_addr.s_addr = htonl(INADDR_ANY);
-	if (setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, (const char *)&reuse, sizeof(reuse))) {
-		server_report_socket_error("set SO_REUSEADDR", server_socket_error());
-		goto out;
-	}
 	if (bind(listener, (struct sockaddr *)&server_addr, sizeof(server_addr))) {
 		server_report_socket_error("bind", server_socket_error());
 		goto out;

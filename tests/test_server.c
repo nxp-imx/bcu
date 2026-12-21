@@ -231,16 +231,51 @@ static void test_closed_peer(void)
 	assert(core.pavg_server[0] == 0 && core.pavg_server_data_size[0] == 0);
 }
 
+static void test_graceful_shutdown(void)
+{
+	int sockets[2], status;
+	pid_t child;
+	char byte;
+
+	assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+	assert(send(sockets[0], "r", 1, 0) == 1);
+	child = fork();
+	assert(child >= 0);
+	if (!child) {
+		alarm(3);
+		assert(close(sockets[0]) == 0);
+		assert(recv(sockets[1], &byte, 1, 0) == 1 && byte == 'r');
+		assert(recv(sockets[1], &byte, 1, 0) == 0);
+		assert(send(sockets[1], "x", 1, 0) == 1 && close(sockets[1]) == 0);
+		_exit(EXIT_SUCCESS);
+	}
+	assert(close(sockets[1]) == 0);
+	server_shutdown_client(sockets[0], 3000);
+	assert(recv(sockets[0], &byte, 1, MSG_DONTWAIT) == 0);
+	assert(close(sockets[0]) == 0 && waitpid(child, &status, 0) == child);
+	assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+
+	/* A peer that keeps its write side open cannot block server exit. */
+	assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+	server_shutdown_client(sockets[0], 10);
+	assert(recv(sockets[1], &byte, 1, MSG_DONTWAIT) == 0);
+	assert(close(sockets[0]) == 0 && close(sockets[1]) == 0);
+}
+
 static int test_listen_loopback(struct sockaddr_in *address)
 {
 	socklen_t length = sizeof(*address);
 	int listener = socket(AF_INET, SOCK_STREAM, 0);
+	int reuse = 0;
+	socklen_t reuse_size = sizeof(reuse);
 
 	assert(listener >= 0);
 	address->sin_family = AF_INET;
 	address->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 	address->sin_port = 0;
-	assert(server_set_nonblocking(listener) == 0);
+	assert(server_configure_listener(listener) == 0);
+	assert(getsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuse, &reuse_size) == 0);
+	assert(reuse);
 	assert(bind(listener, (struct sockaddr *)address, length) == 0);
 	assert(getsockname(listener, (struct sockaddr *)address, &length) == 0);
 	assert(listen(listener, 2) == 0);
@@ -402,6 +437,7 @@ int main(void)
 	test_unsupported_request();
 	test_pending_response();
 	test_closed_peer();
+	test_graceful_shutdown();
 	test_reverse_current();
 	test_capture_lifecycle(1);
 	test_capture_lifecycle(0);

@@ -129,6 +129,10 @@ With `-dump=FILE`, reconnecting to the same server process appends samples
 to the same capture. No samples are collected while no client is connected.
 Run the server only on a trusted network.
 
+On Windows, the server reserves its port exclusively. Close the client
+connection promptly after `quit`; a lingering connection can delay rebinding
+the port on restart.
+
 _______________________________________________________________________________________________________
 
 ## To get support:
