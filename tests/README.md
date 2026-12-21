@@ -14,7 +14,8 @@ binary or version header, and does not open USB devices or board hardware.
 
 Power-monitor tests use a simulated clock and device routes to exercise
 refresh timing, shared sense-resistor controls, hidden alternate channels,
-and frame rejection on I/O errors. The FTDI tests inspect the actual MPSSE
+and frame rejection on I/O errors. They also check terminal column alignment
+across display widths and unit modes. The FTDI tests inspect the actual MPSSE
 command bytes and simulate ACKs and short reads without opening a device.
 
 Server tests use local socket pairs and an ephemeral loopback listener. They

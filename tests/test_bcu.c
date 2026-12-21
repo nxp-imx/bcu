@@ -934,6 +934,120 @@ static void test_monitor_without_board_controls(void)
 	clearerr(stdin);
 }
 
+static void strip_monitor_vt(char *text)
+{
+	char *plain = text;
+
+	for (; *text; text++) {
+		if (text[0] == '\x1b' && text[1] == '[') {
+			text += 2 + strspn(text + 2, "0123456789;");
+			assert(*text && strchr("HJKm", *text));
+		} else {
+			*plain++ = *text;
+		}
+	}
+	*plain = '\0';
+}
+
+static void assert_monitor_columns(const char *heading, const char *row, int count)
+{
+	const char *h = heading, *r = row;
+
+	for (int i = 0; i < count; i++) {
+		h = strchr(h, '|');
+		r = strchr(r, '|');
+		assert(h && r && h - heading == r - row);
+		h++;
+		r++;
+	}
+	assert(!strchr(r, '|'));
+}
+
+static void test_monitor_layout(void)
+{
+	struct board_info *val_board = get_board("val_board_11");
+	struct mapping mappings[] = {
+		{"an_intentionally_long_rail_name", power, "", 1},
+		{"fixed", power, "", 2},
+		{"hidden", power, "", 3},
+		{0},
+	};
+	struct board_info board = {.mappings = mappings};
+	struct options_setting setting = {.temperature = 1};
+	struct sample_core core = {
+		.setting = &setting, .board = &board, .dump_rails = {0, 1, 2}, .num_dump_rails = 3,
+		.vnow = {1.25, 2.50}, .cnow = {-1234567.89, 15.0}, .pnow = {12345678.9, 37.5},
+		.stats = {{.pavg = 25.0}, {.pavg = 37.5}}, .sr_level = {0, -1, -1},
+		.cur_range = {250.0, 1000.0}, .unused_range = {10000.0}, .degrees = 24.5f,
+		.groups = {{.name = "long_group_name_to_clip", .sum = 12.3456,
+			    .member_list = "rail1,rail2,rail3,rail4,rail5,rail6,rail7,rail8,rail9,rail10,rail11"}},
+		.num_of_groups = 1,
+	};
+	struct output_buffer frame = {0};
+	const struct { int width, units, extrema; } cases[] = {
+		{80, 0, 0}, {80, 1, 0}, {111, 0, 1}, {124, 1, 2}, {136, 1, 3}, {162, 2, 3}, {200, 1, 3},
+	};
+
+	assert(val_board);
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		int width = cases[i].width;
+		int name_width = width == 80 ? get_max_power_name_length(val_board) : 25;
+		char *lines[10], *save;
+		int count = 0, extrema = 0;
+
+		setting.use_rms = i % 2;
+		core.range_control = cases[i].units;
+		core.range_level[0] = cases[i].units ? 0x11 : RAIL_RANGE_MA;
+		core.range_level[1] = cases[i].units == 2 ? RAIL_RANGE_UA : RAIL_RANGE_MA;
+		frame.len = 0;
+		assert(monitor_render_tables(&frame, &core, width, name_width, 6));
+		assert(strstr(frame.data, g_vt_green) && strstr(frame.data, g_vt_back_enable));
+		strip_monitor_vt(frame.data);
+		for (char *line = strtok_r(frame.data, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+			assert(strlen(line) < (size_t)width && count < 10);
+			lines[count++] = line;
+		}
+		assert(count == 10); /* Two visible rails, one group, three rules. */
+		assert(strstr(lines[0], "|Voltage(V)") && strstr(lines[0], "|Current(mA)/"));
+		assert_monitor_columns(lines[1], lines[0], 4);
+		assert_monitor_columns(lines[1], lines[3], 5);
+		assert_monitor_columns(lines[1], lines[4], 4);
+		assert_monitor_columns(lines[7], lines[6], 1);
+		assert_monitor_columns(lines[7], lines[9], 2);
+		assert(strspn(lines[2], "-") == (size_t)width - 1);
+		assert(strstr(lines[1], setting.use_rms ? "rms" : "avg"));
+		for (const char *max = lines[1]; (max = strstr(max, "max")) != NULL; max += 3) {
+			extrema++;
+		}
+		assert(extrema == cases[i].extrema);
+		assert(lines[3][0] == 'A' && (lines[3][2] == '*') == (cases[i].units != 0));
+		assert(strstr(lines[3], "|1.25") && strstr(lines[3], "|[ ]10000.00") && strstr(lines[3], "|[*]250.00"));
+		assert(!strstr(lines[3], mappings[0].name) && !strstr(lines[9], core.groups[0].name));
+		assert(strstr(lines[9], core.range_control ? "|12.3456" : "|12.35"));
+		if (width == 80) {
+			assert(strstr(lines[3], "|-1e+06") && strstr(lines[9], "..."));
+		} else if (width == 200) {
+			assert(strstr(lines[9], core.groups[0].member_list));
+		}
+	}
+
+	frame.len = 0;
+	core.range_control = 2;
+	assert(!monitor_render_tables(&frame, &core, 161, 25, 6));
+	assert(strstr(frame.data, "at least 162 characters wide"));
+	frame.len = 0;
+	assert(!monitor_render_tables(&frame, &core, 0, 25, 6));
+	assert(strstr(frame.data, "current width: 0"));
+
+	frame.len = 0;
+	monitor_render_status(&frame, &core, 80, 10010, 800, 100, 6);
+	strip_monitor_vt(frame.data);
+	assert(strstr(frame.data, "SoC Temp: 24.500"));
+	assert(strstr(frame.data, "Avg:10.010s      MinMax:800ms"));
+	assert(strstr(frame.data, "\n                Display freq: 10.00Hz      Total sampling times: 6\n"));
+	output_buffer_free(&frame);
+}
+
 static void test_group_member_mapping_index(void)
 {
 	struct mapping mappings[] = {
@@ -1099,7 +1213,6 @@ static void test_val_board_11_config(void)
 	assert(readConf(board->name, &options) == 0);
 	for (int i = 0; i < RAIL_COUNT; i++) {
 		assert(board->mappings[i].type == power);
-		assert(strlen(board->mappings[i].name) <= 80 - DISPLAY_WIDTH_MODE_1);
 		assert(board->mappings[i].initinfo == i + 1);
 		assert(extract_parameter_value(board->mappings[i].path, "addr") == 0x10 + i);
 	}
@@ -1830,6 +1943,7 @@ int main(void)
 	test_pulse_errors();
 	test_onoff_without_remote_enable();
 	test_monitor_without_board_controls();
+	test_monitor_layout();
 	test_group_member_mapping_index();
 	test_version_compare();
 	test_board_table();
