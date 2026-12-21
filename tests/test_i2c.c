@@ -469,6 +469,98 @@ static void test_expander_errors(void)
 	legacy_type = I2C_TYPE_AT24;
 }
 
+struct adp5585_mock {
+	struct i2c_device device;
+	unsigned char registers[256], reg;
+	int bytes, reading, stops, read_status, write_status;
+};
+
+static int adp5585_mock_start(void *bus)
+{
+	struct adp5585_mock *mock = bus;
+
+	mock->bytes = 0;
+	return 0;
+}
+
+static int adp5585_mock_stop(void *bus)
+{
+	struct adp5585_mock *mock = bus;
+
+	mock->stops++;
+	return 0;
+}
+
+static int adp5585_mock_write(void *bus, unsigned char data, int type)
+{
+	struct adp5585_mock *mock = bus;
+
+	assert(type == I2C_TYPE_GPIO);
+	if (mock->bytes == 0) {
+		assert((data >> 1) == 0x34);
+		mock->reading = data & 1;
+	} else if (mock->bytes == 1) {
+		assert(!mock->reading);
+		mock->reg = data;
+	} else {
+		assert(mock->bytes == 2 && !mock->reading);
+		if (mock->write_status)
+			return mock->write_status;
+		mock->registers[mock->reg] = data;
+	}
+	mock->bytes++;
+	return 0;
+}
+
+static int adp5585_mock_read(void *bus, unsigned char *data, int nack, int type)
+{
+	struct adp5585_mock *mock = bus;
+
+	assert(type == I2C_TYPE_GPIO && nack == 1 && mock->bytes == 1 && mock->reading);
+	if (mock->read_status)
+		return mock->read_status;
+	*data = mock->registers[mock->reg];
+	return 0;
+}
+
+static void test_adp5585_toggle(void)
+{
+	enum { OUT_B = 0x24, DIR_B = 0x28 };
+	struct adp5585_mock fake = {
+		.device = {
+			.i2c_start = adp5585_mock_start, .i2c_stop = adp5585_mock_stop,
+			.i2c_write = adp5585_mock_write, .i2c_read = adp5585_mock_read,
+		},
+		.registers = {[OUT_B] = 0x1f, [DIR_B] = 0x11},
+	};
+	struct gpio_device *gpio = adp5585_create("adp5585{addr=0x34;port=1;pin_bitmask=0x05;opendrain=1}",
+						  &fake.device);
+
+	assert(gpio && fake.registers[OUT_B] == 0x1a && fake.registers[DIR_B] == 0x11);
+	/* Release pin bit 0 and drive bit 2 low, leaving all other pins alone. */
+	assert(gpio->gpio_toggle(gpio) == 0);
+	assert(fake.registers[OUT_B] == 0x1a && fake.registers[DIR_B] == 0x14);
+	assert(gpio->gpio_toggle(gpio) == 0);
+	assert(fake.registers[OUT_B] == 0x1a && fake.registers[DIR_B] == 0x11);
+
+	fake.stops = 0;
+	fake.read_status = -7;
+	assert(gpio->gpio_toggle(gpio) == -7 && fake.stops == 1);
+	assert(fake.registers[DIR_B] == 0x11 && fake.registers[OUT_B] == 0x1a);
+	fake.read_status = 0;
+	fake.write_status = I2C_NACK;
+	assert(gpio->gpio_toggle(gpio) == I2C_NACK && fake.stops == 3);
+	assert(fake.registers[DIR_B] == 0x11 && fake.registers[OUT_B] == 0x1a);
+	free(gpio);
+
+	/* Push-pull mode still toggles the output latch, not the direction. */
+	fake.write_status = 0;
+	gpio = adp5585_create("adp5585{addr=0x34;port=1;pin_bitmask=0x05;opendrain=0}", &fake.device);
+	assert(gpio && gpio->gpio_toggle(gpio) == 0);
+	assert(fake.registers[OUT_B] == 0x1f && fake.registers[DIR_B] == 0x15);
+	free(gpio);
+}
+
 void test_i2c_transactions(void)
 {
 	struct ft4232h bus = {
@@ -532,5 +624,6 @@ void test_i2c_transactions(void)
 	test_at24_transport(&bus.i2c_device);
 	test_at24_errors();
 	test_expander_errors();
+	test_adp5585_toggle();
 	free(pac);
 }
