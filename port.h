@@ -83,6 +83,8 @@ typedef int(__stdcall* pFT_EE_uawrite)(FT_HANDLE, PUCHAR, DWORD);
 #define PURGE_TX 2
 #endif
 
+#define MAX_LOCATION_ID_LENGTH 32
+
 /*is there any difference between ST_handle and fdti_context, does the difference matters?*/
 struct ftdi_info {
 #ifdef _WIN32
@@ -113,6 +115,7 @@ struct ftdi_info {
 	int isinit;
 	int mode;
 	int frequency_khz;
+	char location_id[MAX_LOCATION_ID_LENGTH];
 };
 
 enum BITMODE
@@ -127,7 +130,6 @@ enum BITMODE
 };
 
 #define MAX_NUMBER_OF_USB_DEVICES 127
-#define MAX_LOCATION_ID_LENGTH 32
 #define MAX_USB_LAYERS 7
 #define LIST_DEVICE_MODE_PRINT		0
 #define LIST_DEVICE_MODE_OUTPUT		1

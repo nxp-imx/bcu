@@ -541,6 +541,11 @@ static struct ftdi_info *ft4232h_open(int channel)
 		fprintf(stderr, "Failed to open FTDI channel %d: %d\n", channel, status);
 		return NULL;
 	}
+	/* Subsequent channels must open on the same board after an implicit open. */
+	if (!GV_LOCATION_ID[0]) {
+		strcpy(GV_LOCATION_ID, fi->location_id);
+		strcpy(ftdi_location, fi->location_id);
+	}
 	fi->mode = BM_RESET;
 	return fi;
 }

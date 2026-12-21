@@ -133,6 +133,7 @@ int ft_close(struct ftdi_info *fi)
 #endif
 	fi->ftdi = NULL;
 	fi->isinit = 0;
+	fi->location_id[0] = '\0';
 	return status;
 }
 
@@ -415,6 +416,7 @@ int ft_open_channel_by_id(struct ftdi_info *fi, int channel, const char *id)
 		}
 		fi->ftdi = handle;
 		fi->isinit = 1;
+		strcpy(fi->location_id, location);
 		return 0;
 	}
 	return -1;
@@ -448,6 +450,7 @@ int ft_open_channel_by_id(struct ftdi_info *fi, int channel, const char *id)
 		}
 		fi->ftdi = ftdi;
 		fi->isinit = 1;
+		strcpy(fi->location_id, location);
 		status = 0;
 		break;
 	}

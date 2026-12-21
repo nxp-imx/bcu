@@ -66,6 +66,7 @@ int test_ft_open_channel_by_id(struct ftdi_info *fi, int channel, const char *id
 	if (fail_open)
 		return -1;
 	fi->isinit = 1;
+	strcpy(fi->location_id, id[0] ? id : "1-2.3");
 	return 0;
 }
 
@@ -79,6 +80,7 @@ int test_ft_close(struct ftdi_info *fi)
 	assert(fi->isinit);
 	closes++;
 	fi->isinit = 0;
+	fi->location_id[0] = '\0';
 	return 0;
 }
 
@@ -100,6 +102,7 @@ static void test_channel_ownership(void)
 	assert(ft4232h_open(1) == channel_b && opens == 3 && closes == 1);
 	GV_LOCATION_ID[0] = '\0';
 	assert(ft4232h_open(0) && opens == 4 && closes == 3);
+	assert(strcmp(GV_LOCATION_ID, "1-2.3") == 0);
 	ft4232h_i2c_remove_all(1);
 	assert(closes == 4);
 
@@ -110,6 +113,7 @@ static void test_channel_ownership(void)
 	assert(ft4232h_open(1) == channel_b);
 	ft4232h_i2c_remove_all(1);
 	assert(closes == 5);
+	GV_LOCATION_ID[0] = '\0';
 }
 
 static struct {

@@ -107,6 +107,8 @@ void test_port_open(void)
 	assert(ft_open_channel_by_id(&fi, 2, ids[1]) != 0 && !fi.isinit && !fi.ftdi && !live);
 	open_error = 0;
 	assert(ft_open_channel_by_id(&fi, 2, ids[1]) == 0 && fi.isinit && live);
+	assert(strcmp(fi.location_id, ids[1]) == 0);
 	assert(ft_close(&fi) == 0 && !fi.isinit && !fi.ftdi && !live);
+	assert(fi.location_id[0] == '\0');
 	assert(ft_close(&fi) == 0 && opened == 2);
 }
