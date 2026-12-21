@@ -1684,8 +1684,11 @@ static int monitor_boot_input(FILE *input, int num_modes)
 	/* Drain the current line on invalid or overlong input. */
 	while (!GV_MONITOR_TERMINATED) {
 		c = fgetc(input);
-		if (c == EOF)
+		if (c == EOF) {
+			/* A terminal can supply more input after Ctrl-D. */
+			clearerr(input);
 			return MONITOR_BOOT_CANCEL;
+		}
 		if (c == '\n')
 			break;
 		if (c == '\0' || len == sizeof(line) - 1)

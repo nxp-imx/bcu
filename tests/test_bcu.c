@@ -598,6 +598,10 @@ static void test_monitor_boot_input(void)
 	assert(monitor_boot_input(input, 15) == 2);
 	assert(monitor_boot_input(input, 15) == MONITOR_BOOT_CANCEL);
 	assert(monitor_boot_input(input, 15) == MONITOR_BOOT_CANCEL);
+	assert(!feof(input) && !ferror(input));
+	/* Add more input without seeking or resetting the stream state. */
+	assert(pwrite(fileno(input), "4\n", 2, ftello(input)) == 2);
+	assert(monitor_boot_input(input, 15) == 4);
 	assert(fclose(input) == 0);
 }
 
