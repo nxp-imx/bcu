@@ -461,7 +461,7 @@ static void test_parameter_strings(void)
 {
 	const char *invalid[] = {
 		"x{addr}", "x{addr;foo=7}", "x{addr=7", "x{addr=;}",
-		"x{other_addr=7;}", "x{addr2=7;}", "", NULL,
+		"x{ addr = ;}", "x{ other_addr =7;}", "x{addr2=7;}", "", NULL,
 	};
 	char result[8];
 	char path[80] = "/pac1934{group2=5;group=1;rsense1=10;rsense2=20;}";
@@ -478,6 +478,8 @@ static void test_parameter_strings(void)
 	assert(extract_parameter_value(path, "group") == 1);
 	assert(extract_parameter_value(path, "group2") == 5);
 	assert(extract_parameter_value("x{addr=0x20;}", "addr") == 32);
+	assert(extract_parameter_value("x{ channel =1; pin_bitmask = 0x10 }", "channel") == 1);
+	assert(extract_parameter_value("x{ channel =1; pin_bitmask = 0x10 }", "pin_bitmask") == 16);
 	assert(extract_parameter_value("pca6416a{port=;}", "port") == -1);
 	assert(extract_parameter_string("x{addr=12345678;}", "addr", result,
 					sizeof(result)) == -1);
@@ -492,6 +494,9 @@ static void test_parameter_strings(void)
 	assert(update_parameter_string(path, sizeof(path), "group", large) == -1);
 	assert(strcmp(path, original) == 0);
 	assert(update_parameter_string(path, sizeof(path), "absent", "2") == -1);
+	strcpy(path, "x{ other_addr =7; addr = 0x10 }");
+	assert(update_parameter_string(path, sizeof(path), "addr", "2") == 0);
+	assert(!strcmp(path, "x{ other_addr =7; addr = 2}"));
 	strcpy(path, "x{addr}");
 	assert(update_parameter_string(path, sizeof(path), "addr", "2") == -1);
 	strcpy(path, "x{addr=7");
@@ -1395,13 +1400,15 @@ static void test_sample_alternate_group_validation(void)
 	struct board_info board = {.mappings = mappings};
 	struct options_setting setting = {0};
 	/* Ambiguous route, absent group, and invalid explicit values. */
-	const char *const groups[] = {"7", "8", "-1", ""};
+	const char *const groups[] = {
+		"group2=7", "group2=8", "group2=-1", "group2=", " group2 = -1", " group2 = ",
+	};
 
 	for (size_t i = 0; i < sizeof(groups) / sizeof(groups[0]); i++) {
 		struct sample_core core = {.setting = &setting, .board = &board};
 
 		snprintf(rail_path, sizeof(rail_path),
-			 "/mock-bus0/pac1934{group=1;sensor=1;addr=0x11;rsense1=10;group2=%s;rsense2=20}",
+			 "/mock-bus0/pac1934{group=1;sensor=1;addr=0x11;rsense1=10;%s;rsense2=20}",
 			 groups[i]);
 		assert(sample_build_plan(&core) < 0);
 		sample_core_free(&core);

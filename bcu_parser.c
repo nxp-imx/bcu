@@ -51,29 +51,53 @@ extern struct name_and_init_func chip_list[];
 extern int num_of_chips;
 
 
-static const char *find_parameter(const char *specification, const char *name,
-				 const char **end)
+static const char *find_assignment(const char *specification, const char *name)
 {
 	const char *ptr = specification;
 	size_t length;
 
-	if (specification == NULL || name == NULL || name[0] == '\0')
-	{
+	if (specification == NULL || name == NULL || name[0] == '\0') {
 		return NULL;
 	}
 	length = strlen(name);
-	while ((ptr = strstr(ptr, name)) != NULL)
-	{
-		if ((ptr == specification || ptr[-1] == '{' || ptr[-1] == ';') &&
-		    ptr[length] == '=')
-		{
-			ptr += length + 1;
-			*end = strpbrk(ptr, ";}");
-			return *end != NULL && *end > ptr ? ptr : NULL;
+	while ((ptr = strstr(ptr, name)) != NULL) {
+		const char *key = ptr;
+		const char *value = ptr + length;
+
+		while (key > specification && isspace((unsigned char)key[-1])) {
+			key--;
+		}
+		if (key == specification || key[-1] == '{' || key[-1] == ';') {
+			while (isspace((unsigned char)*value)) {
+				value++;
+			}
+			if (*value == '=') {
+				return value + 1;
+			}
 		}
 		ptr += length;
 	}
 	return NULL;
+}
+
+int has_chip_parameter(const char *specification, const char *name)
+{
+	return find_assignment(specification, name) != NULL;
+}
+
+static const char *find_parameter(const char *specification, const char *name,
+				  const char **end)
+{
+	const char *value = find_assignment(specification, name);
+
+	if (!value) {
+		return NULL;
+	}
+	while (isspace((unsigned char)*value)) {
+		value++;
+	}
+	*end = strpbrk(value, ";}");
+	return *end && *end > value ? value : NULL;
 }
 
 int update_parameter_string(char *path, size_t size, const char *parameter_name,

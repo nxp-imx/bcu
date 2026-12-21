@@ -2117,7 +2117,7 @@ static int sample_build_plan(struct sample_core *core)
 			printf("monitor: invalid PAC1934 channel for rail %s\n", mapping->name);
 			return -1;
 		}
-		if ((group2 != -1 || strstr(leaf, "{group2=") || strstr(leaf, ";group2=")) &&
+		if ((group2 != -1 || has_chip_parameter(leaf + 1, "group2")) &&
 		    (group2 < 1 || group2 > MAX_NUMBER_OF_POWER)) {
 			printf("monitor: invalid alternate PAC1934 group for rail %s\n", mapping->name);
 			return -1;

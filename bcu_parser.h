@@ -108,6 +108,7 @@ int update_parameter_string(char *path, size_t size, const char *parameter_name,
 int extract_parameter_string(const char *chip_specification,
 			     const char *parameter_name, char *result, size_t size);
 int extract_parameter_value(const char *chip_specification, const char *parameter_name);
+int has_chip_parameter(const char *specification, const char *name);
 int get_chip_specification_by_chipname(char *path, char *chip_specification,
 				       size_t size, char *chipname);
 void get_chip_name(const char *chip_specification, char *chip_name, size_t size);
