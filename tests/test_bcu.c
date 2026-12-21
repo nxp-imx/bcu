@@ -412,20 +412,76 @@ static void test_chip_specification_lookup(void)
 static void test_custom_boot_config(void)
 {
 	struct options_setting setting = {0};
-	char value[] = "0x10,0x20";
+	char value[] = " 0x10 , 32 , 0377 ";
 	char *argv_missing[] = {"bcu", "set_boot_mode", "custom", NULL};
 	char *argv_value[] = {"bcu", "set_boot_mode", "custom", value, NULL};
+	char *const invalid[] = {
+		"", " ", "0x", "0x100", "-1", "+1", "12junk", "999999999999999999999999999",
+		",1", "1,", "1, ,2", "1,,3", "1 2", "1,2junk",
+	};
+	char many[2 * MAX_BOOT_CONFIG_BYTE + 2];
 
 	set_options_default(&setting);
 	strcpy(setting.board, "s32n79rdb");
 	assert(parse_options("set_boot_mode", 3, argv_missing, &setting) == -1);
+	assert(parse_board_id_options(3, argv_missing, &setting) == -1);
 
 	set_options_default(&setting);
 	strcpy(setting.board, "s32n79rdb");
 	assert(parse_options("set_boot_mode", 4, argv_value, &setting) == 0);
-	assert(setting.boot_config_hex_size == 2);
+	assert(setting.boot_config_hex_size == 3);
 	assert(setting.boot_config_hex[0] == 0x10);
 	assert(setting.boot_config_hex[1] == 0x20);
+	assert(setting.boot_config_hex[2] == 0xff);
+	assert(strcmp(value, " 0x10 , 32 , 0377 ") == 0);
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		argv_value[3] = invalid[i];
+		assert(parse_board_id_options(4, argv_value, &setting) == -1);
+		assert(parse_options("set_boot_mode", 4, argv_value, &setting) == -1);
+		assert(setting.boot_config_hex_size == 3 && setting.boot_config_hex[0] == 0x10);
+	}
+	for (int i = 0; i < MAX_BOOT_CONFIG_BYTE; i++) {
+		many[2 * i] = '1';
+		many[2 * i + 1] = ',';
+	}
+	many[2 * MAX_BOOT_CONFIG_BYTE - 1] = '\0';
+	argv_value[3] = many;
+	assert(parse_options("set_boot_mode", 4, argv_value, &setting) == 0);
+	assert(setting.boot_config_hex_size == MAX_BOOT_CONFIG_BYTE);
+	many[2 * MAX_BOOT_CONFIG_BYTE - 1] = ',';
+	many[2 * MAX_BOOT_CONFIG_BYTE] = '1';
+	many[2 * MAX_BOOT_CONFIG_BYTE + 1] = '\0';
+	assert(parse_options("set_boot_mode", 4, argv_value, &setting) == -1);
+}
+
+static void test_boot_numeric_options(void)
+{
+	struct options_setting setting = {0};
+	char *argv[] = {"bcu", "set_boot_mode", NULL, NULL};
+	char *const invalid[] = {
+		"-boothex=", "-boothex=0x", "-boothex=0x100", "-boothex=frog", "-boothex=-1",
+		"-bootbin=", "-bootbin=0b", "-bootbin=102", "-bootbin=100000000", "-bootbin=0b001!",
+		"-cfg_addr=", "-cfg_addr=0x", "-cfg_addr=0x100", "-cfg_addr=12junk", "-cfg_addr=-1",
+	};
+
+	set_options_default(&setting);
+	strcpy(setting.board, "s32n79rdb");
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		argv[2] = invalid[i];
+		assert(parse_board_id_options(3, argv, &setting) == -1);
+		assert(parse_options(argv[1], 3, argv, &setting) == -1);
+		assert(setting.boot_mode_hex == -1 && setting.eeprom_cfg_addr == -1);
+	}
+	argv[2] = "-boothex=0xFF";
+	assert(parse_options(argv[1], 3, argv, &setting) == 0 && setting.boot_mode_hex == 0xff);
+	argv[2] = "-bootbin=0b10";
+	assert(parse_options(argv[1], 3, argv, &setting) == 0 && setting.boot_mode_hex == 2);
+	argv[2] = "-bootbin=000";
+	assert(parse_options(argv[1], 3, argv, &setting) == 0 && setting.boot_mode_hex == 0);
+	argv[2] = "-cfg_addr=0x12";
+	assert(parse_options(argv[1], 3, argv, &setting) == 0 && setting.eeprom_cfg_addr == 18);
+	argv[2] = "-cfg_addr=12";
+	assert(parse_options(argv[1], 3, argv, &setting) == 0 && setting.eeprom_cfg_addr == 12);
 }
 
 static int mock_boot_read(void *device, unsigned char *data, unsigned int address,
@@ -992,6 +1048,7 @@ int main(void)
 	test_parameter_strings();
 	test_chip_specification_lookup();
 	test_custom_boot_config();
+	test_boot_numeric_options();
 	test_boot_eeprom_errors();
 	test_command_errors();
 	test_pulse_errors();

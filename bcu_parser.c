@@ -37,6 +37,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<ctype.h>
+#include<errno.h>
 
 #include "bcu_parser.h"
 #include "chip.h"
@@ -303,6 +304,7 @@ void set_options_default(struct options_setting* setting)
 	{
 		setting->boot_config_hex[i] = -1;
 	}
+	setting->boot_config_hex_size = 0;
 	setting->eeprom_cfg_addr = -1;
 	setting->gpio_name[0] = '\0';
 	setting->temperature = 0;
@@ -344,6 +346,93 @@ static int copy_option_string(char *dest, size_t size, const char *input,
 	return 0;
 }
 
+static int parse_boot_byte(const char *text, int base, const char **end, int *byte)
+{
+	char *next;
+	unsigned long value;
+
+	while (isspace((unsigned char)*text))
+		text++;
+	if (base == 2 && text[0] == '0' && (text[1] == 'b' || text[1] == 'B'))
+		text += 2;
+	if (!isxdigit((unsigned char)*text))
+		return -1;
+	errno = 0;
+	value = strtoul(text, &next, base);
+	if (next == text || errno == ERANGE || value > 0xff)
+		return -1;
+	while (isspace((unsigned char)*next))
+		next++;
+	*end = next;
+	*byte = (int)value;
+	return 0;
+}
+
+/* A NULL setting checks the syntax before probing an automatically selected board. */
+static int parse_boot_option(const char *arg, struct options_setting *setting)
+{
+	const char *input, *end;
+	int value, base, is_address = 0;
+
+	if (!strncmp(arg, "-boothex=", 9)) {
+		base = 16;
+		input = arg + 9;
+	} else if (!strncmp(arg, "-bootbin=", 9)) {
+		base = 2;
+		input = arg + 9;
+	} else if (!strncmp(arg, "-cfg_addr=", 10)) {
+		is_address = 1;
+		input = arg + 10;
+		while (isspace((unsigned char)*input))
+			input++;
+		base = input[0] == '0' && (input[1] == 'x' || input[1] == 'X') ? 16 : 10;
+	} else {
+		return 0;
+	}
+
+	if (parse_boot_byte(input, base, &end, &value) || *end) {
+		fprintf(stderr, "Invalid boot option '%s': expected a base-%d byte\n", arg, base);
+		return -1;
+	}
+	if (setting) {
+		if (is_address)
+			setting->eeprom_cfg_addr = value;
+		else
+			setting->boot_mode_hex = value;
+	}
+	return 1;
+}
+
+static int parse_custom_boot_bytes(const char *text, struct options_setting *setting)
+{
+	int bytes[MAX_BOOT_CONFIG_BYTE], count = 0;
+
+	if (!text)
+		goto invalid;
+	for (;;) {
+		const char *end;
+
+		if (count == MAX_BOOT_CONFIG_BYTE || parse_boot_byte(text, 0, &end, &bytes[count]))
+			goto invalid;
+		count++;
+		if (!*end)
+			break;
+		if (*end != ',')
+			goto invalid;
+		text = end + 1;
+	}
+	if (setting) {
+		memcpy(setting->boot_config_hex, bytes, count * sizeof(bytes[0]));
+		setting->boot_config_hex_size = count;
+	}
+	return 0;
+
+invalid:
+	fprintf(stderr, "Custom boot mode requires 1 to %d comma-separated bytes\n",
+		MAX_BOOT_CONFIG_BYTE);
+	return -1;
+}
+
 int parse_board_id_options(int argc, char** argv, struct options_setting* setting)
 {
 	//find if the board model is specified first,
@@ -354,6 +443,18 @@ int parse_board_id_options(int argc, char** argv, struct options_setting* settin
 		//printf("parsing %s\n", argv[argc_count]);
 		char* begin = strchr(argv[argc_count], '=');
 		char* input = begin ? begin + 1 : NULL;
+		int boot_option = parse_boot_option(argv[argc_count], NULL);
+
+		if (boot_option < 0)
+			return -1;
+		if (boot_option)
+			continue;
+		if (!strcmp(argv[argc_count], "custom") &&
+		    (!strcmp(argv[1], "set_boot_mode") || !strcmp(argv[1], "reset") || !strcmp(argv[1], "init"))) {
+			if (parse_custom_boot_bytes(++argc_count < argc ? argv[argc_count] : NULL, NULL))
+				return -1;
+			continue;
+		}
 		if (strncmp(argv[argc_count], "-board=", 7) == 0 && strlen(argv[argc_count]) > 7)
 		{
 			if (copy_option_string(setting->board, sizeof(setting->board),
@@ -405,51 +506,6 @@ int parse_board_id_options(int argc, char** argv, struct options_setting* settin
 	return 0;
 }
 
-unsigned char boot_config_hex_from_cli[MAX_BOOT_CONFIG_BYTE];
-/**
- * @brief Parse custom config from cli
- *
- * This function parses the values that represent the boot config. hex values
- *
- * @param setting Struct containing the CLI parsed options and arguments
- * @param parsed_config Array where config. words will be retained
- * @param config_from_cli Received config from CLI
- *
- * @return The no of values containd inside boot_config hex values
- *
- */
-int read_boot_config_from_cli(struct options_setting* setting, char* config_from_cli)
-{
-	int count = 0;
-
-	if (config_from_cli == NULL)
-	{
-		setting->boot_config_hex_size = 0;
-		return 0;
-	}
-	// Tokenize by comma
-	char* token = strtok(config_from_cli, ",");
-	while (token != NULL && count < MAX_BOOT_CONFIG_BYTE)
-	{
-		// Trim leading/trailing whitespace if present
-		while (*token == ' ') token++;
-		char* end = token + strlen(token) - 1;
-		while (end > token && isspace(*end))
-		{
-			*end = '\0';
-			end--;
-		}
-		unsigned char value = (unsigned char)strtoul(token, NULL, 0);
-		setting->boot_config_hex[count] = value;
-		count++;
-		token = strtok(NULL, ",");
-	}
-	setting->boot_config_hex_size = count;
-
-	return count;
-}
-
-
 int parse_options(char* cmd, int argc, char** argv, struct options_setting* setting)
 {
 	struct board_info* board = NULL;
@@ -468,7 +524,12 @@ int parse_options(char* cmd, int argc, char** argv, struct options_setting* sett
 		//printf("parsing %s\n", argv[i]);
 		char* begin = strchr(argv[i], '=');
 		char* input = begin ? begin + 1 : NULL;
+		int boot_option = parse_boot_option(argv[i], setting);
 
+		if (boot_option < 0)
+			return -1;
+		if (boot_option)
+			continue;
 		if (strncmp(argv[i], "-path=", strlen("-path=")) == 0 && strlen(argv[i]) > strlen("-path="))
 		{
 			if (copy_option_string(setting->path, sizeof(setting->path),
@@ -491,14 +552,6 @@ int parse_options(char* cmd, int argc, char** argv, struct options_setting* sett
 		{
 			setting->auto_find_board = 1;
 			// printf("will auto find the board...\n");
-		}
-		else if (strncmp(argv[i], "-boothex=", 9) == 0 && strlen(argv[i]) > 4)
-		{
-			setting->boot_mode_hex = strtol(input, NULL, 16);
-		}
-		else if (strncmp(argv[i], "-bootbin=", 9) == 0 && strlen(argv[i]) > 4)
-		{
-			setting->boot_mode_hex = strtol(input, NULL, 2);
 		}
 		else if (strncmp(argv[i], "-delay=", 7) == 0 && strlen(argv[i]) > 7)
 		{
@@ -709,27 +762,6 @@ int parse_options(char* cmd, int argc, char** argv, struct options_setting* sett
 		{
 			setting->autoranging = 1;
 		}
-		else if (strncmp(argv[i], "-cfg_addr=", 10) == 0 && strlen(argv[i]) > 10)
-		{
-			char* token = strtok(argv[i], "=");
-			while (token != NULL)
-			{
-				// Trim leading/trailing whitespace if present
-				while (*token == ' ' || *token == '"') token++;
-				char* end = token + strlen(token) - 1;
-				while (end > token && isspace(*end))
-				{
-					*end = '\0';
-					end--;
-				}
-				if (*(token + 1) == 'x' || *(token + 1) == 'X')
-				{
-					setting->eeprom_cfg_addr = (unsigned char)strtoul(token, NULL, 0);
-					break;
-				}
-				token = strtok(NULL, "=");
-			}
-		}
 		else
 		{
 			if (board == NULL)
@@ -775,22 +807,12 @@ int parse_options(char* cmd, int argc, char** argv, struct options_setting* sett
 						found = 1;
 						if (strcmp(board->boot_configs[k].name, "custom") == 0)
 						{
-							int read_elements;
-
-							if (i + 1 >= argc)
-							{
-								printf("You provided custom as boot mode. Read help on how to use it!\n");
+							if (parse_custom_boot_bytes(++i < argc ? argv[i] : NULL, setting))
 								return -1;
-							}
-							read_elements = read_boot_config_from_cli(setting, argv[++i]);
-							if (read_elements == 0)
-							{
-								printf("You provided custom as boot mode. Read help on how to use it!\n");
-								return -1;
-							}
 						}
 						else
 						{
+							setting->boot_config_hex_size = 0;
 							for (int bootcfg_n = 0; bootcfg_n < MAX_BOOT_CONFIG_BYTE; bootcfg_n++)
 							{
 								setting->boot_config_hex[bootcfg_n] = board->boot_configs[k].boot_config_hex[bootcfg_n];
