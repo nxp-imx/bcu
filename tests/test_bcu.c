@@ -191,8 +191,12 @@ int test_bcu_eeprom_checkboard(struct eeprom_device *device,
 	assert(data != NULL);
 	if (mock_id_count) {
 		for (int i = 0; i < mock_id_count; i++) {
-			if (strcmp(GV_LOCATION_ID, mock_ids[i]) == 0)
-				return mock_id_matches[i] && data == get_board("imx91qsb")->eeprom_data ? 0 : -1;
+			if (strcmp(GV_LOCATION_ID, mock_ids[i]) != 0)
+				continue;
+			if (mock_id_matches[i] == 2)
+				return -1; /* A transport failure cannot rule out a match. */
+			return mock_id_matches[i] && data == get_board("imx91qsb")->eeprom_data ?
+			       0 : BCU_EEPROM_MODEL_MISMATCH;
 		}
 		assert(0);
 	}
@@ -260,7 +264,8 @@ static void test_optional_board_eeprom(void)
 	};
 	struct ftdi_eeprom_user_area data = {0};
 	struct board_info board = {.mappings = mappings, .eeprom_data = &data};
-	int statuses[] = {0, -1, -10, -11};
+	int statuses[] = {0, -1, -10, BCU_EEPROM_REV_MISMATCH, BCU_EEPROM_MODEL_MISMATCH,
+			  BCU_EEPROM_INVALID, D2XX_EEPROM_NOT_PROGRAMMED};
 
 	mock_build_calls = 0;
 	assert(check_board_eeprom(get_board("imx93qsb"), 1) == 0);
@@ -271,12 +276,30 @@ static void test_optional_board_eeprom(void)
 	{
 		mock_probe_status = statuses[i];
 		assert(check_board_eeprom(&board, 1) == statuses[i]);
-		assert(check_board_eeprom(&board, 0) == (statuses[i] ? -1 : 0));
+		assert(check_board_eeprom(&board, 0) == (!statuses[i] ? 0 : statuses[i] == -1 ? -2 : -1));
 	}
 	mock_build_fails = 1;
 	assert(check_board_eeprom(&board, 1) == -2);
 	assert(check_board_eeprom(&board, 0) == -2);
 	mock_build_fails = 0;
+}
+
+static void test_board_identity_validation(void)
+{
+	struct options_setting setting = {0};
+
+	strcpy(setting.board, "imx91qsb");
+	mock_probe_status = BCU_EEPROM_MODEL_MISMATCH;
+	assert(validate_board_identity(&setting, NO_USE_AUTO_FIND) < 0);
+	mock_probe_status = BCU_EEPROM_REV_MISMATCH;
+	assert(validate_board_identity(&setting, NO_USE_AUTO_FIND) < 0);
+	mock_probe_status = -1;
+	assert(validate_board_identity(&setting, NO_USE_AUTO_FIND) < 0);
+	mock_probe_status = BCU_EEPROM_INVALID;
+	assert(validate_board_identity(&setting, NO_USE_AUTO_FIND) == 0);
+	assert(validate_board_identity(&setting, NO_BOARD) < 0);
+	mock_probe_status = 0;
+	assert(validate_board_identity(&setting, NO_BOARD) == 0);
 }
 
 static void test_auto_board_selection(void)
@@ -292,6 +315,9 @@ static void test_auto_board_selection(void)
 	assert(select_auto_board(&setting, NO_ID) == 0);
 	assert(strcmp(GV_LOCATION_ID, mock_ids[0]) == 0);
 	mock_id_matches[1] = 1;
+	assert(select_auto_board(&setting, NO_ID) < 0);
+	assert(GV_LOCATION_ID[0] == '\0');
+	mock_id_matches[1] = 2;
 	assert(select_auto_board(&setting, NO_ID) < 0);
 	assert(GV_LOCATION_ID[0] == '\0');
 	assert(strcmp(setting.board, "imx91qsb") == 0);
@@ -961,6 +987,7 @@ int main(void)
 	test_board_lookup();
 	test_option_string_bounds();
 	test_optional_board_eeprom();
+	test_board_identity_validation();
 	test_auto_board_selection();
 	test_parameter_strings();
 	test_chip_specification_lookup();

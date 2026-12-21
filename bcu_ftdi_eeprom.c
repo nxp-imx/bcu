@@ -124,7 +124,7 @@ static int read_user_area(struct eeprom_device *eeprom, struct ftdi_eeprom_user_
 		return status;
 	if (data->config_flag == 0x0 || data->config_flag == 0x3) {
 		fprintf(stderr, "Invalid EEPROM context, use -w option to write the default values.\n");
-		return -1;
+		return BCU_EEPROM_INVALID;
 	}
 	data_minus_1(data);
 	return 0;
@@ -396,7 +396,7 @@ int bcu_eeprom_checkboard(struct eeprom_device* eeprom, struct ftdi_eeprom_user_
 
 	if (data.board_rev_c != eeprom_data->board_rev_c ||
 	    data.board_rev_n != eeprom_data->board_rev_n)
-		return -11;
+		return BCU_EEPROM_REV_MISMATCH;
 
 	return 0;
 }

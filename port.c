@@ -460,9 +460,6 @@ static int ft_valid_eeprom_range(unsigned int startaddr, int size, unsigned int 
 }
 
 #ifdef _WIN32
-/* D2XX's FT_EEPROM_NOT_PROGRAMMED is distinct from a read error or no EEPROM. */
-enum { D2XX_EEPROM_NOT_PROGRAMMED = 15 };
-
 struct d2xx_eeprom {
 	EEPROM_DATA program;
 	char manufacturer[64], manufacturer_id[64], description[64], serial[64];

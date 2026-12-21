@@ -3329,60 +3329,62 @@ err_out:
 
 int check_board_eeprom(struct board_info* board, int retmode)
 {
-	void* head = NULL;
-	void* end_point;
-	/* An explicitly selected board need not provide an EEPROM mapping. */
-	int status = 0, j;
+	int mismatch = 0, failed = 0, absent = 0;
 
-	j = 0;
-	while(board->mappings[j].name!=NULL)
-	{
-		if(board->mappings[j].type == bcu_eeprom || board->mappings[j].type == ftdi_eeprom)
-		{
-			end_point = build_device_linkedlist_forward(&head, board->mappings[j].path);
-			if (end_point == NULL)
-			{
-				printf("find_board_by_eeprom: error building device linked list\n");
-				return -2;
-			}
+	if (!board)
+		return -2;
+	for (struct mapping *m = board->mappings; m->name; m++) {
+		struct eeprom_device *eeprom;
+		void *head = NULL;
+		int status;
 
-			struct eeprom_device* eeprom = end_point;
-			status = bcu_eeprom_checkboard(eeprom, board->eeprom_data);
-			free_device_linkedlist_backward(end_point);
-			head = NULL;
-			ft4232h_i2c_remove_all(enable_exit_handler);
-
-			if (status == 0)
-			{
-				return 0;
-			}
-			else
-			{
-				j++;
-				continue;
-			}
+		if (m->type != bcu_eeprom && m->type != ftdi_eeprom)
+			continue;
+		if (!board->eeprom_data)
+			return -2;
+		eeprom = build_device_linkedlist_forward(&head, m->path);
+		if (!eeprom) {
+			failed = -2;
+			continue;
 		}
-		j++;
+		status = bcu_eeprom_checkboard(eeprom, board->eeprom_data);
+		free_device_linkedlist_backward(&eeprom->device);
+		ft4232h_i2c_remove_all(enable_exit_handler);
+		if (!status)
+			return 0;
+		if (status == BCU_EEPROM_MODEL_MISMATCH || status == BCU_EEPROM_REV_MISMATCH) {
+			mismatch = status;
+		} else if (status == -10 || status == D2XX_EEPROM_NOT_PROGRAMMED ||
+			   status == BCU_EEPROM_INVALID) {
+			absent = status;
+		} else if (!failed) {
+			failed = status;
+		}
 	}
 
-	if (retmode)
-		return status;
-	return -1;
+	if (!retmode)
+		return failed ? -2 : -1;
+	/* Boards without an EEPROM mapping need no identity check. */
+	return mismatch ? mismatch : (failed ? failed : absent);
 }
 
 int find_board_by_eeprom(struct options_setting* setting)
 {
+	int result = -1;
+
 	for (int i = 0; i < num_of_boards; i++) {
 		struct board_info* board = get_board_by_id(i);
 		int status = check_board_eeprom(board, 0);
 
-		if (status == 0)
+		if (!status) {
 			strcpy(setting->board, board->name);
+			return 0;
+		}
 		if (status != -1)
-			return status;
+			result = status;
 	}
 
-	return -1;
+	return result;
 }
 
 static int select_auto_board(struct options_setting *setting, int selection)
@@ -3785,6 +3787,32 @@ static int run_command(const char *name, struct options_setting *setting, int ar
 	return EXIT_FAILURE;
 }
 
+static int validate_board_identity(struct options_setting *setting, int selection)
+{
+	int status = check_board_eeprom(get_board(setting->board), 1);
+
+	if (!status)
+		return 0;
+	if (status == BCU_EEPROM_MODEL_MISMATCH || status == BCU_EEPROM_REV_MISMATCH) {
+		fprintf(stderr, "EEPROM board %s does not match -board=%s\n",
+			status == BCU_EEPROM_MODEL_MISMATCH ? "model" : "revision", setting->board);
+		return -1;
+	}
+	if (selection == NO_BOARD || selection == NO_BOARD_AND_ID) {
+		fprintf(stderr, "Could not recheck the detected board identity (%d)\n", status);
+		return -1;
+	}
+	if (status == -10)
+		return 0;
+	if (status == BCU_EEPROM_INVALID || status == D2XX_EEPROM_NOT_PROGRAMMED) {
+		fprintf(stderr, "No usable EEPROM identity; using the explicitly selected board %s\n",
+			setting->board);
+		return 0;
+	}
+	fprintf(stderr, "Could not check the board EEPROM (%d)\n", status);
+	return -1;
+}
+
 int main(int argc, char** argv)
 {
 	setbuf(stdin, NULL);
@@ -3864,25 +3892,9 @@ int main(int argc, char** argv)
 	    strcmp(cmd, "lsftdi") &&
 	    strcmp(cmd, "lsboard") &&
 	    strcmp(cmd, "version") &&
-	    strcmp(cmd, "help"))
-	{
-		struct board_info* board=get_board(setting.board);
-		int val = check_board_eeprom(board, 1);
-		if (val == -11)
-		{
-			printf("%sboard rev in EEPROM and provided <-board=> MISMATCH!%s\n", g_vt_red, g_vt_default);
-			printf("%sIf the board has been reworked to a new revision, please use the below command to update the value in EEPROM:%s\n", g_vt_yellow, g_vt_default);
-			printf("\n%s# ./bcu eeprom -w -board=[new BOARDNAME showed in cmd lsboard]%s\n", g_vt_red, g_vt_default);
-			free(setting.dumpname);
-			return -1;
-		}
-		if (val < 0 && val != -10)
-		{
-			printf("%sThis board support EEPROM but it is EMPTY.\nPlease use below command to program the EEPROM.%s\n", g_vt_yellow, g_vt_default);
-			printf("\n%s# ./bcu eeprom -w -board=%s%s\n", g_vt_red, setting.board, g_vt_default);
-			printf("%s\nThen you can choose to replace option <-board=> with <-auto>.%s\n", g_vt_yellow, g_vt_default);
-			printf("%sNOTE:%s If other boards are also connected to the same host, <-auto> may break its ttyUSB function temporarily.%s\n", g_vt_red, g_vt_yellow, g_vt_default);
-		}
+	    strcmp(cmd, "help") && validate_board_identity(&setting, selection)) {
+		free(setting.dumpname);
+		return EXIT_FAILURE;
 	}
 
 	switch (readConf(setting.board, &setting))

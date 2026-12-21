@@ -137,6 +137,7 @@ enum BITMODE
 /* BCU's EEPROM user data starts here in the raw image. D2XX uses user-area offset 0. */
 #define FTDI_EEPROM_UAREA_START 0x1A
 #define FTDI_EEPROM_SN_LEN 7 /* six characters plus NUL */
+#define D2XX_EEPROM_NOT_PROGRAMMED 15
 
 int ft_init(struct ftdi_info* ftdi);
 int ft_open_channel(struct ftdi_info* fi, int channel);

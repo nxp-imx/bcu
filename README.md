@@ -44,6 +44,13 @@ ________________________________________________________________________________
     - Install other libs by Homebrew to default path(/usr/local/Cellar)
       - $ brew install libftdi libyaml
 
+## Selecting a board
+
+When multiple FTDI boards are connected, use `bcu lsftdi` to find the
+location ID. Specify `-board=BOARD_MODEL -id=LOCATION_ID`, or use
+`-auto -board=BOARD_MODEL` if exactly one device can be identified as
+that model. BCU does not fall back to another device if selection fails.
+
 # **Board support**
 
 ## i.MX8MP-EVK

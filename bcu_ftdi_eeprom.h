@@ -36,7 +36,9 @@
 #define BCU_FTDI_EEPROM_UAREA_SADDR FTDI_EEPROM_UAREA_START
 #define BCU_FTDI_EEPROM_USE_LEN (10)
 #define BCU_FTDI_EEPROM_SN_LEN FTDI_EEPROM_SN_LEN
+#define BCU_EEPROM_REV_MISMATCH (-11)
 #define BCU_EEPROM_MODEL_MISMATCH (-12)
+#define BCU_EEPROM_INVALID (-13)
 
 enum ftdi_eeprom_field {
 	ftdi_eeprom_config_flag,
