@@ -35,6 +35,7 @@
 
 #if defined(linux) || defined(__APPLE__)
 #include <unistd.h>
+#include <time.h>
 #include <ftdi.h>
 #include <libusb.h>
 #endif
@@ -182,7 +183,9 @@ void msleep(int duration)
 	Sleep(duration);
 #endif
 #if defined(__linux__) || defined(__APPLE__)
-	usleep(duration * 1000);
+	struct timespec wait = {duration / 1000, (duration % 1000) * 1000000L};
+
+	nanosleep(&wait, NULL);
 #endif
 }
 

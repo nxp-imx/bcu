@@ -484,6 +484,30 @@ static void test_boot_numeric_options(void)
 	assert(parse_options(argv[1], 3, argv, &setting) == 0 && setting.eeprom_cfg_addr == 12);
 }
 
+static void test_timing_options(void)
+{
+	struct options_setting setting = {0};
+	char *argv[] = {"bcu", "monitor", NULL, NULL};
+	char *const invalid[] = {
+		"-hold=", "-hold=-1", "-hold=2147483648", "-hold=10ms", "-delay=500.5", "-delay=-1",
+		"-hz=", "-hz=0", "-hz=-1", "-hz=nan", "-hz=inf", "-hz=1e-100", "-hz=10 Hz",
+	};
+
+	set_options_default(&setting);
+	strcpy(setting.board, "s32n79rdb");
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		argv[2] = invalid[i];
+		assert(parse_options(argv[1], 3, argv, &setting) < 0);
+		assert(setting.hold == 0 && setting.delay == 0 && setting.refreshms == 0);
+	}
+	argv[2] = "-hold=2500000";
+	assert(parse_options(argv[1], 3, argv, &setting) == 0 && setting.hold == 2500000);
+	argv[2] = "-delay=500";
+	assert(parse_options(argv[1], 3, argv, &setting) == 0 && setting.delay == 500);
+	argv[2] = "-hz=12.5";
+	assert(parse_options(argv[1], 3, argv, &setting) == 0 && setting.refreshms == 80);
+}
+
 static void test_boot_request_limits(void)
 {
 	struct options_setting setting = {0};
@@ -1208,6 +1232,7 @@ int main(void)
 	test_chip_specification_lookup();
 	test_custom_boot_config();
 	test_boot_numeric_options();
+	test_timing_options();
 	test_boot_request_limits();
 	test_monitor_boot_input();
 	test_monitor_reset_options();

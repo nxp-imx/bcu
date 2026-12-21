@@ -38,6 +38,8 @@
 #include<string.h>
 #include<ctype.h>
 #include<errno.h>
+#include<limits.h>
+#include<math.h>
 
 #include "bcu_parser.h"
 #include "chip.h"
@@ -299,6 +301,7 @@ void set_options_default(struct options_setting* setting)
 	setting->location_id = -1;
 	setting->output_state = -1;
 	setting->delay = 0;
+	setting->hold = 0;
 	setting->boot_mode_hex = -1;
 	for (unsigned int i = 0; i < MAX_BOOT_CONFIG_BYTE; i++)
 	{
@@ -433,6 +436,45 @@ invalid:
 	return -1;
 }
 
+static int parse_delay_ms(const char *text, int *delay)
+{
+	char *end;
+	long value;
+
+	while (isspace((unsigned char)*text))
+		text++;
+	if (!isdigit((unsigned char)*text))
+		return -1;
+	errno = 0;
+	value = strtol(text, &end, 10);
+	if (errno == ERANGE || value > INT_MAX)
+		return -1;
+	while (isspace((unsigned char)*end))
+		end++;
+	if (*end)
+		return -1;
+	*delay = (int)value;
+	return 0;
+}
+
+static int parse_refresh_ms(const char *text, int *refresh)
+{
+	char *end;
+	double hz, ms;
+
+	errno = 0;
+	hz = strtod(text, &end);
+	if (end == text || errno == ERANGE || !isfinite(hz) || hz <= 0.0)
+		return -1;
+	while (isspace((unsigned char)*end))
+		end++;
+	ms = 1000.0 / hz;
+	if (*end || ms > INT_MAX)
+		return -1;
+	*refresh = (int)ms;
+	return 0;
+}
+
 int parse_board_id_options(int argc, char** argv, struct options_setting* setting)
 {
 	//find if the board model is specified first,
@@ -553,14 +595,20 @@ int parse_options(char* cmd, int argc, char** argv, struct options_setting* sett
 			setting->auto_find_board = 1;
 			// printf("will auto find the board...\n");
 		}
-		else if (strncmp(argv[i], "-delay=", 7) == 0 && strlen(argv[i]) > 7)
+		else if (strncmp(argv[i], "-delay=", 7) == 0)
 		{
-			setting->delay = atoi(input);
+			if (parse_delay_ms(input, &setting->delay)) {
+				fprintf(stderr, "Invalid -delay: expected nonnegative milliseconds\n");
+				return -1;
+			}
 			printf("delay is %d\n", setting->delay);
 		}
-		else if (strncmp(argv[i], "-hold=", 6) == 0 && strlen(argv[i]) > 6)
+		else if (strncmp(argv[i], "-hold=", 6) == 0)
 		{
-			setting->hold = atoi(input);
+			if (parse_delay_ms(input, &setting->hold)) {
+				fprintf(stderr, "Invalid -hold: expected nonnegative milliseconds\n");
+				return -1;
+			}
 			printf("hold is %d\n", setting->hold);
 		}
 		else if (strcmp(argv[i], "high") == 0)
@@ -640,10 +688,12 @@ int parse_options(char* cmd, int argc, char** argv, struct options_setting* sett
 				printf("dump data into %s file\n", setting->dumpname);
 			}
 		}
-		else if (strncmp(argv[i], "-hz=", 4) == 0 && strlen(argv[i]) > 4)
+		else if (strncmp(argv[i], "-hz=", 4) == 0)
 		{
-			double hz = atof(input);
-			setting->refreshms = (int)(1000.0 / hz);
+			if (parse_refresh_ms(input, &setting->refreshms)) {
+				fprintf(stderr, "Invalid -hz: expected a positive display frequency\n");
+				return -1;
+			}
 		}
 		else if (strcmp(argv[i], "-rms") == 0)
 		{
