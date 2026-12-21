@@ -86,7 +86,7 @@ int test_ft_close(struct ftdi_info *fi)
 
 static void test_channel_ownership(void)
 {
-	struct ftdi_info *channel_b;
+	struct ftdi_info *channel_a, *channel_b;
 
 	strcpy(GV_LOCATION_ID, "1-2.1");
 	channel_b = ft4232h_open(1);
@@ -113,6 +113,13 @@ static void test_channel_ownership(void)
 	assert(ft4232h_open(1) == channel_b);
 	ft4232h_i2c_remove_all(1);
 	assert(closes == 5);
+
+	channel_a = ft4232h_open(0);
+	assert(channel_a && ft4232h_open(1) == channel_b);
+	ft4232h_i2c_remove_all(0);
+	assert(!channel_a->isinit && channel_b->isinit);
+	ft4232h_i2c_remove_all(1);
+	assert(!channel_b->isinit);
 	GV_LOCATION_ID[0] = '\0';
 }
 

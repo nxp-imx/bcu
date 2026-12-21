@@ -694,16 +694,14 @@ void* ft4232h_i2c_create(char* chip_specification, void* parent)
 	return ft;
 }
 
-void ft4232h_i2c_remove_all(int enable_1_exit_handler)
+void ft4232h_i2c_remove_all(int close_channel_b)
 {
-	int i;
-	for (i = 0; i < MAX_FT_I2C_CHANNEL_NUMBER; i++)
-	{
 #ifdef _WIN32
-		if (i == 1)
-#else
-		if (!enable_1_exit_handler && i == 1)
+	/* Keep the existing channel B exit policy on Windows. */
+	close_channel_b = 0;
 #endif
+	for (int i = 0; i < MAX_FT_I2C_CHANNEL_NUMBER; i++) {
+		if (i == 1 && !close_channel_b)
 			continue;
 
 		if (g_ftdi_info[i].isinit)
