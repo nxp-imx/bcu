@@ -845,13 +845,23 @@ static FILE *start_val_board_11_config(char *path)
 	return file;
 }
 
+static void save_rail_mappings(const struct mapping *mappings, struct mapping *saved, size_t count)
+{
+	for (size_t i = 0; i < count; i++) {
+		size_t length = strlen(mappings[i].path) + 1;
+
+		saved[i] = mappings[i];
+		saved[i].path = malloc(length);
+		assert(saved[i].path != NULL);
+		memcpy(saved[i].path, mappings[i].path, length);
+	}
+}
+
 static void restore_rail_mappings(struct mapping *mappings,
 				  const struct mapping *saved, size_t count)
 {
 	for (size_t i = 0; i < count; i++) {
-		if (mappings[i].path != saved[i].path) {
-			free(mappings[i].path);
-		}
+		free(mappings[i].path);
 		mappings[i] = saved[i];
 	}
 }
@@ -869,12 +879,10 @@ static void test_val_board_11_config(void)
 
 	assert(board != NULL);
 	assert(getenv("HOME") && strcmp(getenv("HOME"), ".") == 0);
-	get_yaml_file_path(path);
+	assert(get_yaml_file_path(path, sizeof(path)) == 0);
 	/* Don't overwrite any existing config if invoked outside the runner. */
-	file = fopen(path, "wx");
-	assert(file != NULL);
-	assert(fclose(file) == 0);
-	memcpy(saved, board->mappings, sizeof(saved));
+	assert(fopen(path, "r") == NULL);
+	save_rail_mappings(board->mappings, saved, RAIL_COUNT);
 	saved_groups = board->power_groups;
 
 	writeConf();
@@ -889,6 +897,7 @@ static void test_val_board_11_config(void)
 	board->power_groups = saved_groups;
 
 	/* Reproduce the old writer's repeated keys, with distinct user settings. */
+	save_rail_mappings(board->mappings, saved, RAIL_COUNT);
 	file = start_val_board_11_config(path);
 	for (int i = 0; i < RAIL_COUNT; i++) {
 		fprintf(file, "    - J%d_Rail: { rsense1: %d, rsense2: 0, show_id: %d }\n",
@@ -909,6 +918,7 @@ static void test_val_board_11_config(void)
 	board->power_groups = saved_groups;
 	restore_rail_mappings(board->mappings, saved, RAIL_COUNT);
 
+	save_rail_mappings(board->mappings, saved, RAIL_COUNT);
 	file = start_val_board_11_config(path);
 	fputs("    - J1_Rail: { show_id: 1 }\n"
 	      "    - J1_Rail_14: { show_id: 2 }\n", file);
@@ -923,7 +933,106 @@ static void test_val_board_11_config(void)
 	      "    - J1_Rail: { show_id: 3 }\n", file);
 	assert(fclose(file) == 0);
 	assert(readConf(board->name, &options) == -2);
-	restore_rail_mappings(board->mappings, saved, RAIL_COUNT);
+	assert(board->mappings[0].initinfo == 0 && board->mappings[4].initinfo == 0);
+}
+
+static void test_config_validation(void)
+{
+	static const char *const invalid[] = {
+		"    - @ invalid\n",
+		"    - J2_Rail: { rsense1: [1, 2 }\n",
+		"    - J2_Rail: { rsense1: 2tail }\n",
+		"    - J2_Rail: { rsense1: 0 }\n",
+		"    - J2_Rail: { rsense2: -1 }\n",
+		"    - J2_Rail: { rsense2: 99999999999999999999999 }\n",
+		"    - J2_Rail: { rsense2: 1, rsense2: 2 }\n",
+		"    - J2_Rail: { rsense3: 1 }\n",
+		"    - J2_Rail: { show_id: 256 }\n",
+		"    - J2_Rail: { show_id: 2 }\n",
+		"---\nwrong: second document\n",
+	};
+	struct board_info *board = get_board("val_board_11");
+	struct options_setting options = { .rangefixed = 1 };
+	struct board_power_group *groups;
+	struct mapping saved[4];
+	char path[MAX_PATH_LENGTH], prefix[100];
+	char *original_path;
+	int primary, secondary;
+	FILE *file;
+
+	assert(board && get_yaml_file_path(path, sizeof(path)) == 0);
+	groups = board->power_groups;
+	original_path = board->mappings[0].path;
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		file = fopen(path, "w");
+		assert(file);
+		fputs("config_version: " GIT_VERSION "\n"
+		      "boardname: val_board_11\n"
+		      "israngefixed: 1\n"
+		      "groups: [{ changed: J1_Rail }]\n"
+		      "mappings:\n"
+		      "    - J1_Rail: { show_id: 2, rsense1: 51 }\n", file);
+		fputs(invalid[i], file);
+		assert(fclose(file) == 0);
+		assert(readConf(board->name, &options) == -2);
+		assert(board->mappings[0].path == original_path);
+		assert(board->mappings[0].initinfo == 0);
+		assert(board->power_groups == groups);
+		assert(options.rangefixed == 1);
+	}
+	file = start_val_board_11_config(path);
+	fputs("    - J1_Rail: { rsense1: 51, show_id: 2 }\n"
+	      "groups: [{ changed: J1_Rail }, { broken: unknown_rail }]\n", file);
+	assert(fclose(file) == 0);
+	assert(readConf(board->name, &options) == -2);
+	assert(board->mappings[0].path == original_path && board->mappings[0].initinfo == 0);
+	assert(board->power_groups == groups);
+
+	/* A compatible version is accepted without replacing text in the file. */
+	save_rail_mappings(board->mappings, saved, 4);
+	primary = extract_parameter_value(saved[2].path, "rsense1");
+	secondary = extract_parameter_value(saved[1].path, "rsense2");
+	file = fopen(path, "w");
+	assert(file);
+	fputs("config_version: bcu_1.2.1\n"
+	      "boardname: imx8mpevk\n"
+	      "mappings: []\n"
+	      "groups:\n"
+	      "boardname: val_board_11\n"
+	      "mappings:\n"
+	      "    - J1_Rail: { rsense2: 0x16, show_id: 255, rsense1: 11 }\n"
+	      "    - J2_Rail: { rsense1: 2147483647 }\n"
+	      "    - J3_Rail: { rsense2: 0 }\n"
+	      "    - J4_Rail: { show_id: 2 }\n"
+	      "groups: []\n", file);
+	assert(fclose(file) == 0);
+	assert(readConf(board->name, &options) == 0);
+	assert(board->mappings[0].initinfo == 255 && board->mappings[3].initinfo == 2);
+	assert(board->mappings[1].initinfo == 0 && board->mappings[2].initinfo == 0);
+	assert(extract_parameter_value(board->mappings[0].path, "rsense1") == 11);
+	assert(extract_parameter_value(board->mappings[0].path, "rsense2") == 22);
+	assert(extract_parameter_value(board->mappings[1].path, "rsense1") == INT_MAX);
+	assert(extract_parameter_value(board->mappings[1].path, "rsense2") == secondary);
+	assert(extract_parameter_value(board->mappings[2].path, "rsense1") == primary);
+	assert(extract_parameter_value(board->mappings[2].path, "rsense2") == 0);
+	assert(board->power_groups == NULL && options.rangefixed == 1);
+	board->power_groups = groups;
+	restore_rail_mappings(board->mappings, saved, 4);
+	file = fopen(path, "r");
+	assert(file && fgets(prefix, sizeof(prefix), file));
+	assert(strcmp(prefix, "config_version: bcu_1.2.1\n") == 0);
+	assert(fclose(file) == 0);
+
+	file = fopen(path, "w");
+	assert(file);
+	fputs("config_version: x\n", file);
+	assert(fclose(file) == 0);
+	assert(readConf(board->name, &options) == -2);
+	file = fopen(path, "w");
+	assert(file);
+	fputs("config_version: bcu_1.1.125\n", file);
+	assert(fclose(file) == 0);
+	assert(readConf(board->name, &options) == -3);
 }
 
 static int close_enough(double a, double b)
@@ -1350,6 +1459,7 @@ int main(void)
 	test_version_compare();
 	test_board_table();
 	test_val_board_11_config();
+	test_config_validation();
 	test_rail_range();
 	test_rail_stats();
 	test_sample_plan_on_all_boards();

@@ -28,7 +28,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="bcu-tests-") as directory:
         build = Path(directory)
         (build / "version.h").write_text(
-            '#define GIT_VERSION "bcu_1.1.0-test"\n', encoding="utf-8"
+            '#define GIT_VERSION "bcu_1.2.0-test"\n', encoding="utf-8"
         )
         subprocess.run(
             [sys.executable, str(ROOT / "tools/gen_board_data.py"),
@@ -47,7 +47,8 @@ def main():
         command += [*shlex.split(libs), "-lm", "-o", str(binary)]
         subprocess.run(command, check=True)
         # Config round trips must never open the user's BCU configuration.
-        subprocess.run([str(binary)], cwd=build, env={**os.environ, "HOME": "."}, check=True)
+        subprocess.run([str(binary)], cwd=build, env={**os.environ, "HOME": "."},
+                       timeout=30, check=True)
 
 
 if __name__ == "__main__":

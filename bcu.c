@@ -4121,8 +4121,7 @@ int main(int argc, char** argv)
 		printf("Your console don't support VT mode, fall back to verbose mode");
 	}
 
-	char yamfile[128] = {0};
-	get_yaml_file_path(yamfile);
+	char yamfile[MAX_PATH_LENGTH];
 
 	switch (argc)
 	{
@@ -4137,6 +4136,8 @@ int main(int argc, char** argv)
 		}
 		if (strcmp(argv[1], "conf_path") == 0 || strcmp(argv[1], "-cp") == 0)
 		{
+			if (get_yaml_file_path(yamfile, sizeof(yamfile)))
+				return EXIT_FAILURE;
 			printf("\nBCU Config file path: %s\n\n", yamfile);
 			return 0;
 		}
@@ -4144,6 +4145,9 @@ int main(int argc, char** argv)
 	default:
 		break;
 	}
+
+	if (get_yaml_file_path(yamfile, sizeof(yamfile)))
+		return EXIT_FAILURE;
 
 	atexit(terminateBCU);
 #ifdef _WIN32

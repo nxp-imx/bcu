@@ -45,26 +45,7 @@
 #include <version.h>
 #endif
 
-enum yaml_now_status_type {
-	STATUS_CHECK_VERSION,
-	STATUS_WAITING_WANTED_BOARD,
-	STATUS_CHANGE_BOARD,
-	STATUS_CHANGE_FIXEDRAIL,
-	STATUS_CHANGE_RAIL,
-	STATUS_CHANGE_RSENSE1,
-	STATUS_CHANGE_RSENSE2,
-	STATUS_CHANGE_SHOWID,
-	STATUS_CHANGE_DEFAULT_RS,
-	STATUS_GROUPS,
-	STATUS_CHANGE_GROUPS
-};
-
-struct bcu_yaml_version
-{
-	char* version;
-};
-
-void get_yaml_file_path(char* path);
+int get_yaml_file_path(char *path, size_t size);
 void writeConf(void);
 int readConf(char* boardname, struct options_setting* setting);
 
