@@ -78,7 +78,7 @@
 #define DISPLAY_WIDTH_MODE_5	138
 
 
-int GV_MONITOR_TERMINATED = 0;
+volatile sig_atomic_t GV_MONITOR_TERMINATED;
 static int enable_exit_handler = 0;
 
 char* g_vt_red = (char*)"\x1B[0;91m";
@@ -238,7 +238,8 @@ static int lsbootmode(struct options_setting* setting, int show_id)
 	while (board->boot_modes[i].name != NULL)
 	{
 		if (show_id)
-			printf("%d	%s\n", i, board->boot_modes[i].name);
+			printf("%d\t%s%s\n", i, board->boot_modes[i].name,
+			       !strcmp(board->boot_modes[i].name, "custom") ? " (CLI only)" : "");
 		else
 			printf("	%s\n", board->boot_modes[i].name);
 		i++;
@@ -1491,8 +1492,21 @@ static int lookup_power_index(const int *table, int showid)
 static void handle_sigint(int sig)
 {
 	(void)sig;
-	printf("\nterminating monitor command\n");
 	GV_MONITOR_TERMINATED = 1;
+}
+
+static int monitor_install_handler(void)
+{
+#ifdef _WIN32
+	return signal(SIGINT, handle_sigint) == SIG_ERR ? -1 : 0;
+#else
+	struct sigaction action = {0};
+
+	action.sa_handler = handle_sigint;
+	sigemptyset(&action.sa_mask);
+	/* Interrupt a blocked read at the boot-mode prompt on Ctrl-C. */
+	return sigaction(SIGINT, &action, NULL);
+#endif
 }
 
 static int get_msecond(unsigned long* current_time)
@@ -1655,17 +1669,90 @@ static char catch_input_char()
 	return ch;
 }
 
-static char catch_input_char_block()
+enum {
+	MONITOR_BOOT_CANCEL = -2,
+	MONITOR_BOOT_SWITCH = -1,
+};
+
+static int monitor_boot_input(FILE *input, int num_modes)
 {
-	char ch = ' ';
+	char line[32];
+	size_t len = 0;
+	int c, invalid = 0, mode = 0;
+	const unsigned char *p;
 
-#ifdef _WIN32
-		ch = _getch();
-#else
-		ch = (char)getchar();
-#endif
+	/* Drain the current line on invalid or overlong input. */
+	while (!GV_MONITOR_TERMINATED) {
+		c = fgetc(input);
+		if (c == EOF)
+			return MONITOR_BOOT_CANCEL;
+		if (c == '\n')
+			break;
+		if (c == '\0' || len == sizeof(line) - 1)
+			invalid = 1;
+		else
+			line[len++] = (char)c;
+	}
+	if (invalid || GV_MONITOR_TERMINATED || num_modes < 0)
+		return MONITOR_BOOT_CANCEL;
+	if (len && line[len - 1] == '\r')
+		len--;
+	if (!len)
+		return MONITOR_BOOT_SWITCH;
+	line[len] = '\0';
+	p = (const unsigned char *)line;
+	while (isspace(*p))
+		p++;
+	if (!isdigit(*p))
+		return MONITOR_BOOT_CANCEL;
+	for (; isdigit(*p); p++) {
+		int digit = *p - '0';
 
-	return ch;
+		if (mode > (INT_MAX - digit) / 10)
+			return MONITOR_BOOT_CANCEL;
+		mode = mode * 10 + digit;
+	}
+	while (isspace(*p))
+		p++;
+	return !*p && mode < num_modes ? mode : MONITOR_BOOT_CANCEL;
+}
+
+static int monitor_reset_options(struct options_setting *reset_setting, struct board_info *board,
+				 const struct options_setting *setting, int mode, int num_modes)
+{
+	const char *name;
+
+	if (mode < MONITOR_BOOT_SWITCH || mode >= num_modes)
+		return -1;
+	*reset_setting = *setting;
+	reset_setting->boot_mode_hex = -1;
+	reset_setting->boot_config_hex_size = 0;
+	reset_setting->eeprom_cfg_addr = -1;
+	for (int i = 0; i < MAX_BOOT_CONFIG_BYTE; i++)
+		reset_setting->boot_config_hex[i] = -1;
+	if (mode == MONITOR_BOOT_SWITCH) {
+		printf("Will boot from BOOT SWITCH%s\n", g_vt_clear_line);
+		return 0;
+	}
+
+	name = board->boot_modes[mode].name;
+	if (!strcmp(name, "custom")) {
+		fprintf(stderr, "Custom boot mode requires a byte list on the command line\n");
+		return -1;
+	}
+	reset_setting->boot_mode_hex = board->boot_modes[mode].boot_mode_hex;
+	for (const struct boot_config *config = board->boot_configs;
+	     config && config->name; config++) {
+		if (strcmp(config->name, name) != 0)
+			continue;
+		for (int i = 0; i < MAX_BOOT_CONFIG_BYTE; i++)
+			reset_setting->boot_config_hex[i] = config->boot_config_hex[i];
+		break;
+	}
+	if (validate_boot_request("reset", reset_setting))
+		return -1;
+	printf("Will boot from %s%s\n", name, g_vt_clear_line);
+	return 0;
 }
 
 struct rail_stats {
@@ -2420,7 +2507,8 @@ static void sample_dump_summary(struct sample_core *core, FILE *fptr)
 
 static int monitor(struct options_setting* setting)
 {
-	signal(SIGINT, handle_sigint);
+	if (monitor_install_handler())
+		return -1;
 	setting->no_release_pins = 1;
 	struct board_info* board = get_board(setting->board);
 	if (board == NULL) {
@@ -2893,11 +2981,9 @@ static int monitor(struct options_setting* setting)
 		{
 			printf("press letter to switch sense resistor%s(Please pay attention to letter case)%s; Ctrl-C to exit...%s\n", g_vt_red, g_vt_default, g_vt_clear_line);
 		}
-		if (isxdigit(ch) && !setting->nodisplay)
+		if (isdigit((unsigned char)ch) && !setting->nodisplay)
 		{
 			int hotkey_index = (int)ch - '0';
-			int bootmodenum = 0;
-			int input_num = 0;
 			switch (hotkey_index)
 			{
 			case 1:
@@ -2964,36 +3050,25 @@ static int monitor(struct options_setting* setting)
 						core.range_control = 0;
 				}
 				break;
-			case 5:
-				bootmodenum = lsbootmode(setting, LSBOOTMODE_SHOWID);
+			case 5: {
+				struct options_setting reset_setting;
+				int num_modes = lsbootmode(setting, LSBOOTMODE_SHOWID);
+				int mode;
 
-				printf("Enter   boot from BOOT SWITCH%s\n", g_vt_clear_line);
-				printf("\nPlease select the boot mode after reset: ");
-				if (!setting->nodisplay)
-					input_num = catch_input_char_block() - '0';
-
-				if (input_num >= bootmodenum || input_num < 0)
-				{
-					printf("Will boot from BOOT SWITCH, input=0x%x%s\n", input_num, g_vt_clear_line);
-					setting->boot_mode_hex = -1;
-				}
-				else
-				{
-					const char *name = board->boot_modes[input_num].name;
-
-					setting->boot_mode_hex = board->boot_modes[input_num].boot_mode_hex;
-					for (struct boot_config *config = board->boot_configs;
-					     config && config->name; config++) {
-						if (strcmp(config->name, name) != 0)
-							continue;
-						for (int i = 0; i < MAX_BOOT_CONFIG_BYTE; i++)
-							setting->boot_config_hex[i] = config->boot_config_hex[i];
-						break;
-					}
+				printf("Enter a boot mode number, or press Enter to use BOOT SWITCH: ");
+				fflush(stdout);
+				monitor_terminal_leave();
+				mode = monitor_boot_input(stdin, num_modes);
+				if (GV_MONITOR_TERMINATED)
+					break;
+				monitor_terminal_enter();
+				if (monitor_reset_options(&reset_setting, board, setting, mode, num_modes)) {
+					printf("Reset canceled%s\n", g_vt_clear_line);
+					break;
 				}
 
 				sample_release_path(&core);
-				if (reset(setting))
+				if (reset(&reset_setting))
 					goto err_out;
 				ft4232h_i2c_remove_all(enable_exit_handler);
 				for (int i = 0; i < core.num_pacs; i++) {
@@ -3023,6 +3098,7 @@ static int monitor(struct options_setting* setting)
 				core.reset_flag = 1;
 
 				break;
+			}
 			case 6:
 				printf("\nSimulate pressing the ON/OFF button once shortly%s\n", g_vt_clear_line);
 				sample_release_path(&core);
@@ -3056,7 +3132,7 @@ static int monitor(struct options_setting* setting)
 				goto err_out;
 		}
 
-		if (isalpha(ch) && setting->rangefixed == 0 && !setting->nodisplay)
+		if (isalpha((unsigned char)ch) && setting->rangefixed == 0 && !setting->nodisplay)
 		{
 			int sr_index;
 			// ch = toupper(ch);

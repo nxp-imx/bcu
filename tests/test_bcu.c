@@ -523,6 +523,52 @@ static void test_boot_request_limits(void)
 	assert(mock_build_calls == calls);
 }
 
+static void test_monitor_boot_input(void)
+{
+	FILE *input = tmpfile();
+
+	assert(input);
+	fputs("\n\r\n12\n14\n15\n-1\n1junk\n1 2\n \n2147483648\n", input);
+	for (int i = 0; i < 80; i++)
+		fputc('1', input);
+	fputs("\n2\n", input);
+	fputc('\0', input);
+	fputs("\n3", input); /* Do not act on an unterminated line at EOF. */
+	rewind(input);
+	assert(monitor_boot_input(input, 15) == MONITOR_BOOT_SWITCH);
+	assert(monitor_boot_input(input, 15) == MONITOR_BOOT_SWITCH);
+	assert(monitor_boot_input(input, 15) == 12);
+	assert(monitor_boot_input(input, 15) == 14);
+	for (int i = 0; i < 7; i++)
+		assert(monitor_boot_input(input, 15) == MONITOR_BOOT_CANCEL);
+	assert(monitor_boot_input(input, 15) == 2);
+	assert(monitor_boot_input(input, 15) == MONITOR_BOOT_CANCEL);
+	assert(monitor_boot_input(input, 15) == MONITOR_BOOT_CANCEL);
+	assert(fclose(input) == 0);
+}
+
+static void test_monitor_reset_options(void)
+{
+	struct options_setting setting = {0}, reset_setting;
+	struct board_info *board = get_board("s32n79rdb");
+
+	assert(board);
+	strcpy(setting.board, board->name);
+	setting.boot_mode_hex = 3;
+	setting.boot_config_hex_size = 1;
+	setting.boot_config_hex[0] = 0xff;
+	setting.eeprom_cfg_addr = 127;
+	assert(monitor_reset_options(&reset_setting, board, &setting, MONITOR_BOOT_SWITCH, 4) == 0);
+	assert(reset_setting.boot_mode_hex == -1 && reset_setting.boot_config_hex[0] == -1);
+	assert(monitor_reset_options(&reset_setting, board, &setting, 1, 4) == 0);
+	assert(reset_setting.boot_mode_hex == 1 && reset_setting.eeprom_cfg_addr == -1);
+	assert(reset_setting.boot_config_hex_size == 0);
+	assert(setting.boot_mode_hex == 3 && setting.eeprom_cfg_addr == 127);
+	assert(monitor_reset_options(&reset_setting, board, &setting, 3, 4) < 0);
+	assert(monitor_reset_options(&reset_setting, board, &setting, 4, 4) < 0);
+	assert(monitor_reset_options(&reset_setting, board, &setting, MONITOR_BOOT_CANCEL, 4) < 0);
+}
+
 static int mock_boot_read(void *device, unsigned char *data, unsigned int address,
 			  int size, unsigned char *serial)
 {
@@ -1163,6 +1209,8 @@ int main(void)
 	test_custom_boot_config();
 	test_boot_numeric_options();
 	test_boot_request_limits();
+	test_monitor_boot_input();
+	test_monitor_reset_options();
 	test_boot_eeprom_errors();
 	test_command_errors();
 	test_pulse_errors();

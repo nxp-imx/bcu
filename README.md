@@ -108,6 +108,10 @@ options; compare the sample counts over the same time span in both CSVs
 (the first column is in milliseconds). `-hz=10` limits the live display to
 about 10 updates per second; it does not limit the sampling rate.
 
+In the interactive monitor, press `5` to open the reset menu, then type the
+boot-mode number and press Enter. Pressing Enter on an empty line selects
+the physical boot switches; an invalid selection cancels the reset.
+
 _______________________________________________________________________________________________________
 
 ## To get support:
