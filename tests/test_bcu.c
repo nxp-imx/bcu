@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 /* Include the CLI to exercise internal helpers without exporting test APIs. */
 #define main bcu_cli_main
 #define build_device_linkedlist_forward test_build_device_linkedlist_forward
@@ -23,6 +26,7 @@
 #undef us_sleep
 
 #include <assert.h>
+#include <sys/wait.h>
 
 static struct eeprom_device mock_eeprom;
 static int mock_build_fails;
@@ -1679,6 +1683,42 @@ static void test_sample_independent_range_switch(void)
 	mock_vsense = NULL;
 }
 
+static void test_monitor_terminal_restore(int signo)
+{
+	int master = posix_openpt(O_RDWR | O_NOCTTY);
+	int ready[2], slave, status;
+	struct termios term;
+	const char *tty;
+	pid_t child;
+	char byte;
+
+	assert(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0);
+	tty = ptsname(master);
+	assert(tty);
+	slave = open(tty, O_RDWR | O_NOCTTY);
+	assert(slave >= 0 && tcgetattr(slave, &term) == 0);
+	term.c_lflag |= ICANON;
+	assert(tcsetattr(slave, TCSANOW, &term) == 0 && pipe(ready) == 0);
+	child = fork();
+	assert(child >= 0);
+	if (!child) {
+		assert(close(ready[0]) == 0 && dup2(slave, STDIN_FILENO) == STDIN_FILENO);
+		assert(signal(signo, SIG_DFL) != SIG_ERR);
+		alarm(3);
+		monitor_terminal_enter();
+		assert(tcgetattr(STDIN_FILENO, &term) == 0 && !(term.c_lflag & ICANON));
+		assert(write(ready[1], "x", 1) == 1);
+		for (;;) {
+			pause();
+		}
+	}
+	assert(close(ready[1]) == 0 && read(ready[0], &byte, 1) == 1);
+	assert(kill(child, signo) == 0 && waitpid(child, &status, 0) == child);
+	assert(WIFSIGNALED(status) && WTERMSIG(status) == signo);
+	assert(tcgetattr(slave, &term) == 0 && (term.c_lflag & ICANON));
+	assert(close(ready[0]) == 0 && close(slave) == 0 && close(master) == 0);
+}
+
 void test_i2c_transactions(void);
 void test_port_open(void);
 
@@ -1701,6 +1741,8 @@ int main(void)
 	test_boot_request_limits();
 	test_monitor_boot_input();
 	test_monitor_reset_options();
+	test_monitor_terminal_restore(SIGTERM);
+	test_monitor_terminal_restore(SIGPIPE);
 	test_boot_eeprom_errors();
 	test_boot_gpio_raw_read();
 	test_command_errors();

@@ -57,6 +57,7 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <stdint.h>
+#include <errno.h>
 
 #include "port.h"
 #include "bcu_parser.h"
@@ -1621,28 +1622,92 @@ static int eeprom(struct options_setting *setting)
 static void monitor_terminal_enter(void) {}
 static void monitor_terminal_leave(void) {}
 #else
+static const int terminal_exit_signals[] = {SIGHUP, SIGQUIT, SIGPIPE, SIGTERM};
+enum { NUM_TERMINAL_EXIT_SIGNALS = sizeof(terminal_exit_signals) / sizeof(int) };
+
 static struct termios saved_termios;
+static struct sigaction saved_terminal_actions[NUM_TERMINAL_EXIT_SIGNALS];
 static int terminal_mode_set;
+
+static void monitor_terminal_restore(void)
+{
+	while (tcsetattr(STDIN_FILENO, TCSANOW, &saved_termios) < 0 && errno == EINTR) {
+	}
+}
+
+static void monitor_terminal_exit_signal(int sig)
+{
+	monitor_terminal_restore();
+	/* SA_RESETHAND has restored the default action for this signal. */
+	raise(sig);
+}
+
+static int monitor_terminal_block_signals(sigset_t *previous)
+{
+	sigset_t set;
+
+	sigemptyset(&set);
+	for (size_t i = 0; i < NUM_TERMINAL_EXIT_SIGNALS; i++) {
+		sigaddset(&set, terminal_exit_signals[i]);
+	}
+	return sigprocmask(SIG_BLOCK, &set, previous);
+}
+
+static void monitor_terminal_restore_actions(size_t count)
+{
+	for (size_t i = 0; i < count; i++) {
+		if (saved_terminal_actions[i].sa_handler == SIG_DFL) {
+			sigaction(terminal_exit_signals[i], &saved_terminal_actions[i], NULL);
+		}
+	}
+}
 
 static void monitor_terminal_enter(void)
 {
 	struct termios term;
+	struct sigaction action = {0};
+	sigset_t previous;
+	size_t installed = 0;
 
-	if (terminal_mode_set || tcgetattr(STDIN_FILENO, &term) == -1)
+	if (terminal_mode_set || tcgetattr(STDIN_FILENO, &term) == -1 ||
+	    monitor_terminal_block_signals(&previous)) {
 		return;
+	}
+
 	saved_termios = term;
+	action.sa_handler = monitor_terminal_exit_signal;
+	action.sa_flags = SA_RESETHAND;
+	sigfillset(&action.sa_mask);
+	for (; installed < NUM_TERMINAL_EXIT_SIGNALS; installed++) {
+		int signo = terminal_exit_signals[installed];
+		struct sigaction *saved = &saved_terminal_actions[installed];
+
+		if (sigaction(signo, NULL, saved) ||
+		    (saved->sa_handler == SIG_DFL && sigaction(signo, &action, NULL))) {
+			goto out;
+		}
+	}
 	term.c_lflag &= ~ICANON;
-	if (tcsetattr(STDIN_FILENO, TCSANOW, &term) == -1)
-		return;
-	terminal_mode_set = 1;
+	terminal_mode_set = tcsetattr(STDIN_FILENO, TCSANOW, &term) == 0;
+
+out:
+	if (!terminal_mode_set) {
+		monitor_terminal_restore_actions(installed);
+	}
+	sigprocmask(SIG_SETMASK, &previous, NULL);
 }
 
 static void monitor_terminal_leave(void)
 {
-	if (!terminal_mode_set)
+	sigset_t previous;
+
+	if (!terminal_mode_set || monitor_terminal_block_signals(&previous)) {
 		return;
-	tcsetattr(STDIN_FILENO, TCSANOW, &saved_termios);
+	}
+	monitor_terminal_restore();
+	monitor_terminal_restore_actions(NUM_TERMINAL_EXIT_SIGNALS);
 	terminal_mode_set = 0;
+	sigprocmask(SIG_SETMASK, &previous, NULL);
 }
 #endif
 
@@ -3381,7 +3446,6 @@ err_out:
 
 #if defined(linux) || defined(__APPLE__)
 #include <arpa/inet.h>
-#include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
