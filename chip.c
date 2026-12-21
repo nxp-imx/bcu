@@ -80,7 +80,7 @@ static int i2c_finish(struct i2c_device *bus, int status)
 //////////////////////////PTC_revA//////////////////////////////////
 void *ptc_revA_create(char *chip_specification, void *parent)
 {
-	struct ptc_revA *ptc = (struct ptc_revA *)malloc(sizeof(struct ptc_revA));
+	struct ptc_revA *ptc = calloc(1, sizeof(*ptc));
 
 	if (ptc == NULL)
 	{
@@ -126,7 +126,7 @@ float ptc_revA_write(void *ptc_revA, unsigned char *data_buffer, unsigned int re
 //////////////////////////PCT2075//////////////////////////////////
 void *pct2075_create(char *chip_specification, void *parent)
 {
-	struct pct2075 *temp = (struct pct2075 *)malloc(sizeof(struct pct2075));
+	struct pct2075 *temp = calloc(1, sizeof(*temp));
 
 	if (temp == NULL)
 	{

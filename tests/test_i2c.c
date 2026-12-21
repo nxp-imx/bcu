@@ -116,6 +116,17 @@ static void test_channel_ownership(void)
 	GV_LOCATION_ID[0] = '\0';
 }
 
+static void test_sensor_device_headers(void)
+{
+	struct ptc_device *ptc = ptc_revA_create("ptc_revA{addr=0x57}", NULL);
+	struct temp_device *temp = pct2075_create("pct2075{addr=0x48}", NULL);
+
+	assert(ptc && !ptc->device.parent && !ptc->device.child && !ptc->device.free);
+	assert(temp && !temp->device.parent && !temp->device.child && !temp->device.free);
+	free_device_linkedlist_backward(&ptc->device);
+	free_device_linkedlist_forward(&temp->device);
+}
+
 static struct {
 	unsigned char commands[1024], reply[3 + sizeof(sample) + 1];
 	int command_len, reply_len, consumed;
@@ -577,6 +588,7 @@ void test_i2c_transactions(void)
 	struct pac193x_reg_data data = {.vbus = {-1, -2, -3, -4}, .vsense = {-1, -2, -3, -4}};
 
 	test_channel_ownership();
+	test_sensor_device_headers();
 	test_pin_and_init_errors();
 	assert(pac != NULL);
 
