@@ -117,7 +117,8 @@ the physical boot switches; an invalid selection cancels the reset.
 `bcu server` accepts the fixed TCP requests `data request` and `quit` on
 port 65432. Existing clients can send each request without a delimiter;
 CR, LF and NUL separators are also accepted. A data reply keeps the
-`timestamp;rail:value;` format. TCP can split a reply across reads.
+`timestamp;rail:value;` format and averages samples since the connection
+opened or the preceding data request. TCP can split a reply across reads.
 With `-dump=FILE`, reconnecting to the same server process appends samples
 to the same capture. No samples are collected while no client is connected.
 Run the server only on a trusted network.

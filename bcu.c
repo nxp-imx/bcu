@@ -3372,9 +3372,6 @@ struct server_client {
 	struct output_buffer output;
 	size_t sent;
 	uint64_t send_deadline;
-	int data_pending;
-	double pending_avg[MAX_NUMBER_OF_MAPPING];
-	double pending_count[MAX_NUMBER_OF_MAPPING];
 };
 
 static const char *iso8601(char local_time[SERVER_TIMESTAMP_SIZE])
@@ -3561,6 +3558,12 @@ static enum server_request server_take_request(struct server_client *client)
 	return SERVER_REQUEST_UNSUPPORTED;
 }
 
+static void server_clear_average(struct sample_core *core)
+{
+	memset(core->pavg_server, 0, sizeof(core->pavg_server));
+	memset(core->pavg_server_data_size, 0, sizeof(core->pavg_server_data_size));
+}
+
 static int server_queue_data(struct server_client *client, struct sample_core *core)
 {
 	char timebuf[SERVER_TIMESTAMP_SIZE];
@@ -3578,38 +3581,20 @@ static int server_queue_data(struct server_client *client, struct sample_core *c
 	if (!client->output.len)
 		return -1;
 
-	/* Continue accumulating new samples while the previous window is queued.
-	 * Keep the old window until all response bytes have been handed to TCP.
-	 */
-	memcpy(client->pending_avg, core->pavg_server, sizeof(client->pending_avg));
-	memcpy(client->pending_count, core->pavg_server_data_size, sizeof(client->pending_count));
-	memset(core->pavg_server, 0, sizeof(core->pavg_server));
-	memset(core->pavg_server_data_size, 0, sizeof(core->pavg_server_data_size));
-	client->data_pending = 1;
+	/* The queued reply is fixed while the next window accumulates. */
+	server_clear_average(core);
 	return 0;
 }
 
 static void server_close_client(struct server_client *client, struct sample_core *core)
 {
-	if (client->data_pending) {
-		for (int i = 0; i < MAX_NUMBER_OF_MAPPING; i++) {
-			double old_count = client->pending_count[i];
-			double new_count = core->pavg_server_data_size[i];
-			double total = old_count + new_count;
-
-			if (old_count > 0) {
-				core->pavg_server[i] = client->pending_avg[i] * (old_count / total) +
-						      core->pavg_server[i] * (new_count / total);
-				core->pavg_server_data_size[i] = total;
-			}
-		}
-	}
+	/* A new connection gets a fresh average, not the old client's window. */
+	server_clear_average(core);
 	output_buffer_free(&client->output);
 	server_close_socket(client->socket);
 	client->socket = SERVER_INVALID_SOCKET;
 	client->input_len = 0;
 	client->sent = 0;
-	client->data_pending = 0;
 }
 
 static enum server_client_status server_send_response(struct server_client *client)
@@ -3640,7 +3625,6 @@ static enum server_client_status server_send_response(struct server_client *clie
 	if (client->sent == client->output.len) {
 		client->sent = 0;
 		client->output.len = 0;
-		client->data_pending = 0;
 	}
 	return SERVER_CLIENT_CONTINUE;
 }

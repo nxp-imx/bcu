@@ -5,14 +5,22 @@
 #include <sys/wait.h>
 
 static ssize_t test_send(int fd, const void *buf, size_t len, int flags);
+static int test_accept(int fd, struct sockaddr *addr, socklen_t *length);
 
 #define main bcu_cli_main
 #define send test_send
+#define accept test_accept
+#define build_device_linkedlist_smart test_build_device_linkedlist_smart
+#define free_device_linkedlist_backward test_free_device_linkedlist_backward
 #include "../bcu.c"
+#undef free_device_linkedlist_backward
+#undef build_device_linkedlist_smart
+#undef accept
 #undef send
 #undef main
 
 static int send_limit, send_error, send_calls;
+static int capture_clients;
 
 static ssize_t test_send(int fd, const void *buf, size_t len, int flags)
 {
@@ -27,8 +35,48 @@ static ssize_t test_send(int fd, const void *buf, size_t len, int flags)
 	return (size_t)send_limit < len ? send_limit : (ssize_t)len;
 }
 
+static int test_accept(int fd, struct sockaddr *addr, socklen_t *length)
+{
+	int socket = accept(fd, addr, length);
+
+	if (socket >= 0)
+		capture_clients++;
+	return socket;
+}
+
+static int capture_transfer(void *bus, int addr, const unsigned char *tx,
+			    int tx_len, unsigned char *rx, int rx_len)
+{
+	(void)bus;
+	(void)tx;
+	(void)tx_len;
+	assert(addr == 0x10);
+	if (rx_len) {
+		assert(rx_len == 16);
+		memset(rx, 0, rx_len);
+		rx[0] = 0x08; /* VBUS is 1 V. */
+		rx[8] = capture_clients == 1 ? 0 : 0x80; /* 0 or 50 mV across 100 mOhm. */
+	}
+	return 0;
+}
+
+static struct i2c_device capture_bus = {.i2c_transfer = capture_transfer};
+
+void *test_build_device_linkedlist_smart(void **head, char *path,
+					void *old_head, char *old_path)
+{
+	assert(!old_head && !old_path && !strcmp(path, "/mock-bus"));
+	return *head = &capture_bus;
+}
+
+void test_free_device_linkedlist_backward(struct device *device)
+{
+	assert(!device || device == &capture_bus.device);
+}
+
 static struct mapping server_mappings[] = {
-	{.name = "RAIL", .type = power, .initinfo = 240},
+	{.name = "RAIL", .type = power, .initinfo = 240,
+	 .path = "/mock-bus/pac1934{group=1;sensor=1;addr=0x10;rsense1=100;rsense2=100}"},
 	{.name = NULL},
 };
 
@@ -120,28 +168,31 @@ static void test_pending_response(void)
 	client.send_deadline = sample_time_us() + SERVER_SEND_TIMEOUT_US;
 	send_limit = 3;
 	assert(server_send_response(&client) == SERVER_CLIENT_CONTINUE);
-	assert(client.sent == 3 && client.data_pending);
+	assert(client.sent == 3 && client.output.len > client.sent);
+	assert(core.pavg_server_data_size[0] == 0);
 
 	send_error = EAGAIN;
 	assert(server_send_response(&client) == SERVER_CLIENT_CONTINUE);
 	send_error = EINTR;
 	assert(server_send_response(&client) == SERVER_CLIENT_CONTINUE);
-	assert(client.sent == 3 && client.data_pending);
+	assert(client.sent == 3 && client.output.len > client.sent);
 	set_window(&core, 22, 1); /* A sample taken while the reply was pending. */
 	send_error = ECONNRESET;
 	assert(server_send_response(&client) == SERVER_CLIENT_ERROR);
 	server_close_client(&client, &core);
-	assert(fabs(core.pavg_server[0] - 14) < 1e-12 && core.pavg_server_data_size[0] == 3);
-	assert(!client.data_pending && !client.output.data);
+	assert(core.pavg_server[0] == 0 && core.pavg_server_data_size[0] == 0);
+	assert(!client.output.data);
 
+	set_window(&core, 14, 3);
 	assert(server_queue_data(&client, &core) == 0);
 	client.send_deadline = 0;
 	calls = send_calls;
 	assert(server_send_response(&client) == SERVER_CLIENT_ERROR);
 	assert(send_calls == calls);
 	server_close_client(&client, &core);
-	assert(fabs(core.pavg_server[0] - 14) < 1e-12 && core.pavg_server_data_size[0] == 3);
+	assert(core.pavg_server[0] == 0 && core.pavg_server_data_size[0] == 0);
 
+	set_window(&core, 14, 3);
 	assert(server_queue_data(&client, &core) == 0);
 	client.send_deadline = sample_time_us() + SERVER_SEND_TIMEOUT_US;
 	set_window(&core, 8, 1);
@@ -149,9 +200,10 @@ static void test_pending_response(void)
 	calls = send_calls;
 	while (client.output.len)
 		assert(server_send_response(&client) == SERVER_CLIENT_CONTINUE);
-	assert(send_calls > calls + 1 && !client.data_pending);
-	server_close_client(&client, &core);
+	assert(send_calls > calls + 1 && client.sent == 0);
 	assert(core.pavg_server[0] == 8 && core.pavg_server_data_size[0] == 1);
+	server_close_client(&client, &core);
+	assert(core.pavg_server[0] == 0 && core.pavg_server_data_size[0] == 0);
 }
 
 static void test_closed_peer(void)
@@ -171,7 +223,7 @@ static void test_closed_peer(void)
 	client.send_deadline = sample_time_us() + SERVER_SEND_TIMEOUT_US;
 	assert(server_send_response(&client) == SERVER_CLIENT_ERROR);
 	server_close_client(&client, &core);
-	assert(core.pavg_server[0] == 10 && core.pavg_server_data_size[0] == 1);
+	assert(core.pavg_server[0] == 0 && core.pavg_server_data_size[0] == 0);
 }
 
 static int test_listen_loopback(struct sockaddr_in *address)
@@ -201,24 +253,27 @@ static int test_connect(const struct sockaddr_in *address)
 	return client;
 }
 
-static void request_timestamp(int socket)
+static double request_power(int socket)
 {
 	const char request[] = "data request";
-	char reply[64];
+	char reply[128];
 	size_t len = 0;
+	int fields = 0;
+	double power;
 
 	assert(send(socket, request, sizeof(request) - 1, 0) == sizeof(request) - 1);
-	while (len < sizeof(reply)) {
-		ssize_t n = recv(socket, reply + len, sizeof(reply) - len, 0);
+	while (fields < 2 && len < sizeof(reply) - 1) {
+		ssize_t n = recv(socket, reply + len, sizeof(reply) - 1 - len, 0);
 
 		assert(n > 0);
+		for (ssize_t i = 0; i < n; i++)
+			fields += reply[len + i] == ';';
 		len += (size_t)n;
-		if (memchr(reply, ';', len)) {
-			assert(memchr(reply, 'T', len));
-			return;
-		}
 	}
-	assert(!"timestamp response lacks the semicolon");
+	assert(fields == 2 && memchr(reply, 'T', len));
+	reply[len] = '\0';
+	assert(sscanf(strchr(reply, ';') + 1, "RAIL:%lf;", &power) == 1);
+	return power;
 }
 
 static void expect_socket_end(int socket)
@@ -236,14 +291,14 @@ static size_t read_dump_rows(const char *path, unsigned long *last_time)
 	size_t count = 0;
 
 	assert(file);
-	assert(fgets(line, sizeof(line), file) && !strcmp(line, "time(ms)\n"));
+	assert(fgets(line, sizeof(line), file) && !strcmp(line, "time(ms),RAIL voltage(V),RAIL current(mA)\n"));
 	*last_time = 0;
 	while (fgets(line, sizeof(line), file)) {
 		char *end;
 		unsigned long time_ms = strtoul(line, &end, 10);
 
 		/* A second header or a reset time base is not a sample row. */
-		assert(end != line && !strcmp(end, "\n") && time_ms >= *last_time);
+		assert(end != line && *end == ',' && time_ms >= *last_time);
 		*last_time = time_ms;
 		count++;
 	}
@@ -254,8 +309,6 @@ static size_t read_dump_rows(const char *path, unsigned long *last_time)
 static void test_capture_lifecycle(int quit)
 {
 	struct sockaddr_in address = {0};
-	struct mapping no_mappings[] = {{.name = NULL}};
-	struct board_info board = {.mappings = no_mappings};
 	struct options_setting options = {
 		.dump = 1,
 		.dumpname = quit ? "server-quit.csv" : "server-sigint.csv",
@@ -274,21 +327,22 @@ static void test_capture_lifecycle(int quit)
 	assert(child >= 0);
 	if (!child) {
 		alarm(8);
-		status = server_capture(listener, ntohs(address.sin_port), &options, &board);
+		status = server_capture(listener, ntohs(address.sin_port), &options, &server_board);
 		server_close_socket(listener);
 		_exit(status ? EXIT_FAILURE : EXIT_SUCCESS);
 	}
 	assert(close(listener) == 0);
 
 	socket = test_connect(&address);
-	request_timestamp(socket);
+	assert(request_power(socket) == 0);
 	assert(shutdown(socket, SHUT_WR) == 0);
 	expect_socket_end(socket);
 	rows_before = read_dump_rows(options.dumpname, &before_time);
 	assert(rows_before > 0);
 
 	socket = test_connect(&address);
-	request_timestamp(socket);
+	/* The previous client left samples in its window before disconnect. */
+	assert(fabs(request_power(socket) - 475.0) < 1e-6);
 	if (quit) {
 		assert(send(socket, "quit", 4, 0) == 4);
 		expect_socket_end(socket);
