@@ -671,6 +671,43 @@ static void test_boot_eeprom_errors(void)
 	mock_eeprom.eeprom_write = NULL;
 }
 
+static int mock_boot_gpio_status;
+
+static int mock_boot_gpio_read(void *gpio, unsigned char *value)
+{
+	struct gpio_device *pin = gpio;
+
+	if (pin->pin_bitmask == 0x0f) {
+		*value = 0x09;
+		return mock_boot_gpio_status;
+	}
+	*value = pin->pin_bitmask;
+	return 0;
+}
+
+static void test_boot_gpio_raw_read(void)
+{
+	struct options_setting setting = {0};
+	struct board_info *board = get_board("imx8mpevk");
+	struct gpio_device select = {.gpio_read = mock_boot_gpio_read, .pin_bitmask = 0x01};
+	struct gpio_device mode = {.gpio_read = mock_boot_gpio_read, .pin_bitmask = 0x0f};
+	char select_path[MAX_PATH_LENGTH], mode_path[MAX_PATH_LENGTH];
+	struct mock_gpio_route routes[] = {{select_path, &select}, {mode_path, &mode}, {0}};
+	char *argv[] = {"bcu", "get_boot_mode", NULL};
+
+	assert(board && !get_boot_mode_name_from_hex(board, 0x09));
+	set_options_default(&setting);
+	strcpy(setting.board, board->name);
+	assert(get_path(select_path, "remote_en", board) >= 0);
+	assert(get_path(mode_path, "boot_mode", board) >= 0);
+	mock_gpio_routes = routes;
+	assert(run_command("get_boot_mode", &setting, 2, argv) == EXIT_SUCCESS);
+	mock_boot_gpio_status = -1;
+	assert(run_command("get_boot_mode", &setting, 2, argv) == EXIT_FAILURE);
+	mock_boot_gpio_status = 0;
+	mock_gpio_routes = NULL;
+}
+
 static int mock_identity_reads, mock_identity_writes, mock_erase_status;
 
 static int mock_identity_read(void *device, unsigned char *data, unsigned int address,
@@ -1530,6 +1567,7 @@ int main(void)
 	test_monitor_boot_input();
 	test_monitor_reset_options();
 	test_boot_eeprom_errors();
+	test_boot_gpio_raw_read();
 	test_command_errors();
 	test_pulse_errors();
 	test_onoff_without_remote_enable();

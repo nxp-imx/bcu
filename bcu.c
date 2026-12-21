@@ -962,13 +962,14 @@ static int get_boot_mode(struct options_setting *setting)
 		fprintf(stderr, "Could not read boot_mode GPIO\n");
 		return -1;
 	}
-	if (board->boot_cfg_byte_num)
-		return get_boot_config(board, value);
 	mode = get_boot_mode_name_from_hex(board, value);
 	if (!mode) {
-		fprintf(stderr, "Unknown boot mode value 0x%x\n", value);
-		return -1;
+		printf("get_boot_mode hex value: %s0x%x%s, cannot find the boot mode string.\n",
+		       g_vt_red, value, g_vt_default);
+		return 0;
 	}
+	if (board->boot_cfg_byte_num)
+		return get_boot_config(board, value);
 	printf("get_boot_mode: %s%s%s, hex value: %s0x%x%s\n",
 	       g_vt_red, mode, g_vt_default, g_vt_red, value, g_vt_default);
 	return 0;
