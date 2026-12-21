@@ -239,6 +239,8 @@ static int parse_config_int(const yaml_node_t *node, int min, int max, int allow
 	long value;
 	int base = 10;
 
+	if (text && *text == '+')
+		text++;
 	if (!text || !isdigit((unsigned char)text[0]))
 		return -1;
 	if (allow_hex && text[0] == '0' && (text[1] == 'x' || text[1] == 'X'))

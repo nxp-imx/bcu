@@ -1080,11 +1080,14 @@ static void test_config_validation(void)
 		"    - J2_Rail: { rsense1: [1, 2 }\n",
 		"    - J2_Rail: { rsense1: 2tail }\n",
 		"    - J2_Rail: { rsense1: 0 }\n",
+		"    - J2_Rail: { rsense1: + }\n",
 		"    - J2_Rail: { rsense2: -1 }\n",
+		"    - J2_Rail: { rsense2: ++1 }\n",
 		"    - J2_Rail: { rsense2: 99999999999999999999999 }\n",
 		"    - J2_Rail: { rsense2: 1, rsense2: 2 }\n",
 		"    - J2_Rail: { rsense3: 1 }\n",
 		"    - J2_Rail: { show_id: 256 }\n",
+		"    - J2_Rail: { show_id: +0x2 }\n",
 		"    - J2_Rail: { show_id: 2 }\n",
 		"---\nwrong: second document\n",
 	};
@@ -1137,9 +1140,9 @@ static void test_config_validation(void)
 	      "groups:\n"
 	      "boardname: val_board_11\n"
 	      "mappings:\n"
-	      "    - J1_Rail: { rsense2: 0x16, show_id: 255, rsense1: 11 }\n"
+	      "    - J1_Rail: { rsense2: +0x16, show_id: +255, rsense1: +11 }\n"
 	      "    - J2_Rail: { rsense1: 2147483647 }\n"
-	      "    - J3_Rail: { rsense2: 0 }\n"
+	      "    - J3_Rail: { rsense2: +0 }\n"
 	      "    - J4_Rail: { show_id: 2 }\n"
 	      "groups: []\n", file);
 	assert(fclose(file) == 0);
