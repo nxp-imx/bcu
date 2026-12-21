@@ -2047,6 +2047,41 @@ static void test_invalid_command(int argc, char **argv)
 	assert(fclose(output) == 0);
 }
 
+static void test_ambiguous_ftdi_command(void)
+{
+	FILE *output = tmpfile();
+	char line[128];
+	int status;
+	pid_t child;
+
+	assert(output && fflush(NULL) == 0);
+	child = fork();
+	assert(child >= 0);
+	if (!child) {
+		char *args[] = {"bcu", "monitor", "-board=imx943evk19b1", NULL};
+		int result;
+
+		assert(dup2(fileno(output), STDERR_FILENO) == STDERR_FILENO);
+		assert(dup2(fileno(output), STDOUT_FILENO) == STDOUT_FILENO);
+		mock_id_count = 2;
+		mock_build_fails = 1;
+		mock_build_calls = mock_device_lists = 0;
+		result = bcu_cli_main(3, args);
+		assert(mock_device_lists == 1 && mock_build_calls == 0);
+		_exit(result);
+	}
+	assert(waitpid(child, &status, 0) == child);
+	assert(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_FAILURE);
+	rewind(output);
+	assert(fgets(line, sizeof(line), output) && !strncmp(line, "version ", 8));
+	assert(fgets(line, sizeof(line), output));
+	assert(!strcmp(line, "board model is imx943evk19b1\n"));
+	assert(fgets(line, sizeof(line), output));
+	assert(!strcmp(line, "Multiple FTDI boards found; specify -id= or use -auto.\n"));
+	assert(!fgets(line, sizeof(line), output) && feof(output));
+	assert(fclose(output) == 0);
+}
+
 static void test_monitor_terminal_restore(int signo)
 {
 	int master = posix_openpt(O_RDWR | O_NOCTTY);
@@ -2096,6 +2131,7 @@ int main(void)
 	test_redirected_help();
 	test_invalid_command(4, upgrade);
 	test_invalid_command(3, uuu);
+	test_ambiguous_ftdi_command();
 	test_board_lookup();
 	test_mapping_path_replacement();
 	test_options_defaults();

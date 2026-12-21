@@ -56,6 +56,7 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <errno.h>
 
@@ -4076,6 +4077,23 @@ unclear:
 	return -1;
 }
 
+static int check_implicit_ftdi_selection(void)
+{
+	char ids[MAX_NUMBER_OF_USB_DEVICES][MAX_LOCATION_ID_LENGTH];
+	int count;
+
+	if (ft_list_devices(ids, &count, LIST_DEVICE_MODE_OUTPUT)) {
+		fprintf(stderr, "Could not enumerate FTDI boards.\n");
+		return -1;
+	}
+	if (count > 1) {
+		fprintf(stderr,
+			"Multiple FTDI boards found; specify -id= or use -auto.\n");
+		return -1;
+	}
+	return 0;
+}
+
 static int lsftdi(struct options_setting *setting)
 {
 	char ids[MAX_NUMBER_OF_USB_DEVICES][MAX_LOCATION_ID_LENGTH];
@@ -4364,32 +4382,33 @@ static int cmd_version(struct options_setting *setting, int argc, char **argv)
 struct command {
 	const char *name;
 	int (*handler)(struct options_setting *setting, int argc, char **argv);
+	bool needs_ftdi_target;
 };
 
 static const struct command commands[] = {
-	{"lsgpio", cmd_lsgpio},
-	{"set_gpio", cmd_set_gpio},
-	{"get_level", cmd_get_gpio_level},
-	{"set_boot_mode", cmd_set_boot_mode},
-	{"get_boot_mode", cmd_get_boot_mode},
-	{"help", cmd_help},
-	{"eeprom", cmd_eeprom},
-	{"monitor", cmd_monitor},
-	{"server", cmd_server},
-	{"temp", cmd_get_temp},
-	{"ptc_set_target", cmd_ptc_set_target},
-	{"ptc_set_curr_temp", cmd_ptc_set_curr_temp},
-	{"ptc_get_temp", cmd_ptc_get_temp},
-	{"ptc_get_is_stable", cmd_ptc_get_is_stable},
-	{"ptc_get_is_enable", cmd_ptc_get_is_enable},
-	{"lsftdi", cmd_lsftdi},
-	{"lsboard", cmd_lsboard},
-	{"lsbootmode", cmd_lsbootmode},
-	{"reset", cmd_reset},
-	{"onoff", cmd_onoff},
-	{"init", cmd_init},
-	{"deinit", cmd_deinit},
-	{"version", cmd_version},
+	{"lsgpio", cmd_lsgpio, false},
+	{"set_gpio", cmd_set_gpio, true},
+	{"get_level", cmd_get_gpio_level, true},
+	{"set_boot_mode", cmd_set_boot_mode, true},
+	{"get_boot_mode", cmd_get_boot_mode, true},
+	{"help", cmd_help, false},
+	{"eeprom", cmd_eeprom, true},
+	{"monitor", cmd_monitor, true},
+	{"server", cmd_server, true},
+	{"temp", cmd_get_temp, true},
+	{"ptc_set_target", cmd_ptc_set_target, true},
+	{"ptc_set_curr_temp", cmd_ptc_set_curr_temp, true},
+	{"ptc_get_temp", cmd_ptc_get_temp, true},
+	{"ptc_get_is_stable", cmd_ptc_get_is_stable, true},
+	{"ptc_get_is_enable", cmd_ptc_get_is_enable, true},
+	{"lsftdi", cmd_lsftdi, false},
+	{"lsboard", cmd_lsboard, false},
+	{"lsbootmode", cmd_lsbootmode, false},
+	{"reset", cmd_reset, true},
+	{"onoff", cmd_onoff, true},
+	{"init", cmd_init, true},
+	{"deinit", cmd_deinit, true},
+	{"version", cmd_version, false},
 };
 
 static const struct command *find_command(const char *name)
@@ -4515,6 +4534,11 @@ int main(int argc, char** argv)
 		free(setting.dumpname);
 		return EXIT_FAILURE;
 	}
+	if (command->needs_ftdi_target && selection == NO_USE_AUTO_FIND &&
+	    !GV_LOCATION_ID[0] && check_implicit_ftdi_selection()) {
+		free(setting.dumpname);
+		return EXIT_FAILURE;
+	}
 
 	if (strcmp(setting.board, "imx8dxlevk") == 0 ||
 	    strcmp(setting.board, "imx8dxlevkc1") == 0 ||
@@ -4526,18 +4550,13 @@ int main(int argc, char** argv)
 
 	notice_print(&setting, cmd);
 
-	//check board eeprom
-	if (strcmp(setting.board, "imx8mpevk") &&
+	/* Allow the EEPROM command to operate on an unverified identity. */
+	if (command->needs_ftdi_target && strcmp(cmd, "eeprom") &&
+	    strcmp(setting.board, "imx8mpevk") &&
 	    strcmp(setting.board, "imx8dxl_ddr3_evk") &&
 	    strcmp(setting.board, "imx8mpddr3l") &&
 	    strcmp(setting.board, "imx8mpddr4") &&
-	    strcmp(cmd, "eeprom") &&
-	    strcmp(cmd, "lsbootmode") &&
-	    strcmp(cmd, "lsgpio") &&
-	    strcmp(cmd, "lsftdi") &&
-	    strcmp(cmd, "lsboard") &&
-	    strcmp(cmd, "version") &&
-	    strcmp(cmd, "help") && validate_board_identity(&setting, selection)) {
+	    validate_board_identity(&setting, selection)) {
 		free(setting.dumpname);
 		return EXIT_FAILURE;
 	}
