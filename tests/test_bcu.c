@@ -33,7 +33,7 @@ static int mock_build_fails;
 static int mock_build_calls;
 static int mock_probe_status;
 static int mock_boot_reads, mock_boot_writes, mock_boot_status;
-static int mock_id_count, mock_id_matches[2];
+static int mock_id_count, mock_id_matches[2], mock_device_lists;
 static const char *const mock_ids[] = {"1-2.1", "1-2.2"};
 static const struct ftdi_eeprom_user_area *mock_id_identity;
 
@@ -213,6 +213,7 @@ void test_ft4232h_i2c_remove_all(int enable_handler)
 int test_ft_list_devices(char ids[][MAX_LOCATION_ID_LENGTH], int *count, int mode)
 {
 	assert(mode == LIST_DEVICE_MODE_OUTPUT);
+	mock_device_lists++;
 	if (mock_id_count < 0) {
 		*count = 0;
 		return -1;
@@ -442,7 +443,7 @@ static void test_lsftdi_auto(void)
 		mock_id_count = cases[i].count;
 		mock_id_matches[0] = cases[i].first;
 		mock_id_matches[1] = cases[i].second;
-		assert(run_command("lsftdi", &setting, 3, argv) == cases[i].result);
+		assert(run_command(find_command("lsftdi"), &setting, 3, argv) == cases[i].result);
 		assert(!setting.board[0] && fflush(stdout) == 0);
 		assert(dup2(saved_stdout, STDOUT_FILENO) == STDOUT_FILENO);
 		rewind(output);
@@ -793,9 +794,9 @@ static void test_boot_gpio_raw_read(void)
 	assert(get_path(select_path, "remote_en", board) >= 0);
 	assert(get_path(mode_path, "boot_mode", board) >= 0);
 	mock_gpio_routes = routes;
-	assert(run_command("get_boot_mode", &setting, 2, argv) == EXIT_SUCCESS);
+	assert(run_command(find_command("get_boot_mode"), &setting, 2, argv) == EXIT_SUCCESS);
 	mock_boot_gpio_status = -1;
-	assert(run_command("get_boot_mode", &setting, 2, argv) == EXIT_FAILURE);
+	assert(run_command(find_command("get_boot_mode"), &setting, 2, argv) == EXIT_FAILURE);
 	mock_boot_gpio_status = 0;
 	mock_gpio_routes = NULL;
 }
@@ -843,9 +844,9 @@ static void test_command_errors(void)
 	setting.eeprom_function = PARSER_EEPROM_ERASE;
 	mock_eeprom.eeprom_erase = mock_identity_erase;
 	mock_erase_status = 4;
-	assert(run_command("eeprom", &setting, 2, eeprom_argv) == EXIT_FAILURE);
+	assert(run_command(find_command("eeprom"), &setting, 2, eeprom_argv) == EXIT_FAILURE);
 	mock_erase_status = 0;
-	assert(run_command("eeprom", &setting, 2, eeprom_argv) == EXIT_SUCCESS);
+	assert(run_command(find_command("eeprom"), &setting, 2, eeprom_argv) == EXIT_SUCCESS);
 
 	mock_eeprom.eeprom_read = mock_identity_read;
 	mock_eeprom.eeprom_write = mock_identity_write;
@@ -860,7 +861,7 @@ static void test_command_errors(void)
 	mock_build_fails = 1;
 	strcpy(setting.gpio_name, "reset");
 	setting.output_state = 1;
-	assert(run_command("set_gpio", &setting, 2, gpio_argv) == EXIT_FAILURE);
+	assert(run_command(find_command("set_gpio"), &setting, 2, gpio_argv) == EXIT_FAILURE);
 	mock_build_fails = 0;
 }
 
@@ -899,7 +900,7 @@ static void test_onoff_without_remote_enable(void)
 	assert(get_path(path, "onoff", board) >= 0);
 	mock_gpio_routes = routes;
 	pulse_calls = pulse_fail = 0;
-	assert(run_command("onoff", &setting, 2, argv) == EXIT_SUCCESS);
+	assert(run_command(find_command("onoff"), &setting, 2, argv) == EXIT_SUCCESS);
 	assert(pulse_calls == 2);
 	mock_gpio_routes = NULL;
 }
@@ -1720,6 +1721,36 @@ static void test_redirected_help(void)
 	assert(!ferror(output) && fclose(output) == 0);
 }
 
+static void test_invalid_command(int argc, char **argv)
+{
+	FILE *output = tmpfile();
+	char line[128], expected[128];
+	int status;
+	pid_t child;
+
+	assert(output && fflush(NULL) == 0);
+	child = fork();
+	assert(child >= 0);
+	if (!child) {
+		int result;
+
+		assert(dup2(fileno(output), STDERR_FILENO) == STDERR_FILENO);
+		assert(dup2(fileno(output), STDOUT_FILENO) == STDOUT_FILENO);
+		mock_build_fails = 1;
+		mock_build_calls = mock_device_lists = 0;
+		result = bcu_cli_main(argc, argv);
+		assert(mock_build_calls == 0 && mock_device_lists == 0);
+		_exit(result);
+	}
+	assert(waitpid(child, &status, 0) == child);
+	assert(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_FAILURE);
+	rewind(output);
+	assert(fgets(line, sizeof(line), output) && !strncmp(line, "version ", 8));
+	snprintf(expected, sizeof(expected), "Invalid command: %s\n", argv[1]);
+	assert(fgets(line, sizeof(line), output) && !strcmp(line, expected));
+	assert(fclose(output) == 0);
+}
+
 static void test_monitor_terminal_restore(int signo)
 {
 	int master = posix_openpt(O_RDWR | O_NOCTTY);
@@ -1761,9 +1792,14 @@ void test_port_open(void);
 
 int main(void)
 {
+	char *upgrade[] = {"bcu", "upgrade", "-board=imx8ulpevk9", "-id=1-2.1", NULL};
+	char *uuu[] = {"bcu", "uuu", "-auto", NULL};
+
 	setbuf(stdin, NULL);
 	assert(load_board_data() == 0);
 	test_redirected_help();
+	test_invalid_command(4, upgrade);
+	test_invalid_command(3, uuu);
 	test_board_lookup();
 	test_option_string_bounds();
 	test_optional_board_eeprom();

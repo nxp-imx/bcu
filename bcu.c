@@ -4510,27 +4510,31 @@ static const struct command commands[] = {
 	{"version", cmd_version},
 };
 
-static int run_command(const char *name, struct options_setting *setting, int argc, char **argv)
+static const struct command *find_command(const char *name)
 {
 	for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
-		int status, released;
-
-		if (strcmp(name, commands[i].name))
-			continue;
-		status = commands[i].handler(setting, argc, argv);
-		released = release_pins_before_exit(setting);
-		if (status || released < 0) {
-			fprintf(stderr, "%s failed (%d)\n", name, status ? status : released);
-			return EXIT_FAILURE;
+		if (!strcmp(name, commands[i].name)) {
+			return &commands[i];
 		}
-		if (!released && !setting->no_release_pins)
-			printf("No pins release before exit required.\n");
-		printf("done\n");
-		return EXIT_SUCCESS;
 	}
-	fprintf(stderr, "Invalid command: %s\n", name);
-	print_help(NULL);
-	return EXIT_FAILURE;
+	return NULL;
+}
+
+static int run_command(const struct command *command, struct options_setting *setting,
+		       int argc, char **argv)
+{
+	int status = command->handler(setting, argc, argv);
+	int released = release_pins_before_exit(setting);
+
+	if (status || released < 0) {
+		fprintf(stderr, "%s failed (%d)\n", command->name, status ? status : released);
+		return EXIT_FAILURE;
+	}
+	if (!released && !setting->no_release_pins) {
+		printf("No pins release before exit required.\n");
+	}
+	printf("done\n");
+	return EXIT_SUCCESS;
 }
 
 static int validate_board_identity(struct options_setting *setting, int selection)
@@ -4598,6 +4602,14 @@ int main(int argc, char** argv)
 		break;
 	}
 
+	char *cmd = argv[1];
+	const struct command *command = find_command(cmd);
+
+	if (!command) {
+		fprintf(stderr, "Invalid command: %s\n", cmd);
+		print_help(NULL);
+		return EXIT_FAILURE;
+	}
 	if (get_yaml_file_path(yamfile, sizeof(yamfile)))
 		return EXIT_FAILURE;
 
@@ -4606,7 +4618,6 @@ int main(int argc, char** argv)
 	SetThreadPriority(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
 #endif
 
-	char* cmd = argv[1];
 	struct options_setting setting;
 	memset(&setting, 0, sizeof(struct options_setting));//initialized to zero
 	set_options_default(&setting);
@@ -4676,7 +4687,7 @@ int main(int argc, char** argv)
 		break;
 	}
 
-	int status = run_command(cmd, &setting, argc, argv);
+	int status = run_command(command, &setting, argc, argv);
 
 	free(setting.dumpname);
 	return status;
