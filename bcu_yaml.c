@@ -551,6 +551,16 @@ static int parse_config(struct board_config *config, yaml_document_t *doc, char 
 	return 0;
 }
 
+static void free_config_groups(struct board_power_group *groups)
+{
+	for (struct board_power_group *group = groups;
+	     group && (group->group_name || group->group_string); group++) {
+		free(group->group_name);
+		free(group->group_string);
+	}
+	free(groups);
+}
+
 static void apply_config(struct board_config *config, struct options_setting *setting)
 {
 	if (!config->board)
@@ -569,7 +579,9 @@ static void apply_config(struct board_config *config, struct options_setting *se
 	}
 	if (config->groups_seen) {
 		/* Built-in power group arrays may be shared across boards. */
+		free_config_groups(config->board->config_power_groups);
 		config->board->power_groups = config->groups;
+		config->board->config_power_groups = config->groups;
 		config->groups = NULL;
 	}
 	if (config->reset_range)
@@ -580,13 +592,7 @@ static void free_config(struct board_config *config)
 {
 	for (int i = 0; i < config->num_mappings; i++)
 		free(config->rails[i].path);
-	if (config->groups) {
-		for (int i = 0; i < config->num_groups; i++) {
-			free(config->groups[i].group_name);
-			free(config->groups[i].group_string);
-		}
-		free(config->groups);
-	}
+	free_config_groups(config->groups);
 }
 
 static void config_yaml_error(const char *file, const yaml_parser_t *parser)

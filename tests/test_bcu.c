@@ -1406,9 +1406,14 @@ static void test_val_board_11_config(void)
 	}
 	assert(parse_groups(&group, board) == 1);
 	assert(group.num_of_members == 2 && group.member_index[0] == 0 && group.member_index[1] == 3);
-	free(board->power_groups[0].group_name);
-	free(board->power_groups[0].group_string);
-	free(board->power_groups);
+	assert(board->power_groups == board->config_power_groups);
+	assert(readConf(board->name, &options) == 0);
+	assert(parse_groups(&group, board) == 1 && group.num_of_members == 2);
+	file = start_val_board_11_config(path);
+	fputs("groups: []\n", file);
+	assert(fclose(file) == 0);
+	assert(readConf(board->name, &options) == 0);
+	assert(!board->power_groups && !board->config_power_groups);
 	board->power_groups = saved_groups;
 	restore_rail_mappings(board->mappings, saved, RAIL_COUNT);
 

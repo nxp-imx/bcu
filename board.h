@@ -104,6 +104,7 @@ struct board_info {
 	struct ftdi_eeprom_user_area* eeprom_data;
 	unsigned int reset_time_ms;
 	struct gpio_state_on_exit* gpio_on_exit;
+	struct board_power_group *config_power_groups; /* owned user configuration */
 };
 
 extern struct board_info *board_list;
