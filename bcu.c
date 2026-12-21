@@ -3319,304 +3319,493 @@ err_out:
 
 #if defined(linux) || defined(__APPLE__)
 #include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <sys/socket.h>
 #endif
 
 #define PORT 65432
+#define SERVER_TIMESTAMP_SIZE 32
+#define SERVER_SEND_TIMEOUT_US 2000000ULL
 
-char *iso8601(char *local_time)
+#ifdef _WIN32
+typedef SOCKET server_socket;
+typedef int server_socklen;
+#define SERVER_INVALID_SOCKET INVALID_SOCKET
+#else
+typedef int server_socket;
+typedef socklen_t server_socklen;
+#define SERVER_INVALID_SOCKET (-1)
+#endif
+
+enum server_request {
+	SERVER_REQUEST_INCOMPLETE,
+	SERVER_REQUEST_DATA,
+	SERVER_REQUEST_QUIT,
+	SERVER_REQUEST_UNSUPPORTED,
+};
+
+enum server_client_status {
+	SERVER_CLIENT_FATAL = -2,
+	SERVER_CLIENT_ERROR = -1,
+	SERVER_CLIENT_CONTINUE = 0,
+	SERVER_CLIENT_EOF,
+	SERVER_CLIENT_QUIT,
+};
+
+struct server_client {
+	server_socket socket;
+	char input[256];
+	size_t input_len;
+	struct output_buffer output;
+	size_t sent;
+	uint64_t send_deadline;
+	int data_pending;
+	double pending_avg[MAX_NUMBER_OF_MAPPING];
+	double pending_count[MAX_NUMBER_OF_MAPPING];
+};
+
+static const char *iso8601(char local_time[SERVER_TIMESTAMP_SIZE])
 {
-	time_t t_time;
-	struct tm *t_tm;
- 
-	t_time = time(NULL);
-	t_tm = localtime(&t_time);
-	if (t_tm == NULL)
-		return NULL;
- 
-	if (strftime(local_time, 32, "%FT%T%z", t_tm) == 0)
+	time_t now = time(NULL);
+	struct tm *tm = localtime(&now);
+
+	if (!tm)
 		return NULL;
 
+#ifdef _WIN32
+	/* strftime's %z can be a time-zone name in the Windows CRT. */
+	struct tm local = *tm;
+	time_t local_as_utc = _mkgmtime(&local);
+	double offset = difftime(local_as_utc, now);
+	unsigned int minutes;
+
+	if (local_as_utc == (time_t)-1 || offset <= -86400 || offset >= 86400 ||
+	    strftime(local_time, SERVER_TIMESTAMP_SIZE, "%Y-%m-%dT%H:%M:%S", tm) != 19)
+		return NULL;
+	minutes = (unsigned int)fabs(offset) / 60;
+	snprintf(local_time + 19, SERVER_TIMESTAMP_SIZE - 19, "%c%02u:%02u",
+		 offset < 0 ? '-' : '+', minutes / 60, minutes % 60);
+#else
+	if (strftime(local_time, SERVER_TIMESTAMP_SIZE, "%Y-%m-%dT%H:%M:%S%z", tm) != 24 ||
+	    (local_time[19] != '+' && local_time[19] != '-') ||
+	    strspn(local_time + 20, "0123456789") != 4)
+		return NULL;
 	local_time[25] = local_time[24];
 	local_time[24] = local_time[23];
 	local_time[22] = ':';
 	local_time[26] = '\0';
+#endif
 	return local_time;
 }
 
-static int server_monitor(struct options_setting* setting)
+static const char *server_log_time(char timebuf[SERVER_TIMESTAMP_SIZE])
 {
-	signal(SIGINT, handle_sigint);
-	setting->no_release_pins = 1;
-	struct board_info* board = get_board(setting->board);
-	if (board == NULL) {
-		// printf("entered board model are not supported.\n");
-		return -1;
-	}
+	const char *timestamp = iso8601(timebuf);
 
-	int ret = 0;
-	struct sample_core core;
-	int serverSocket;
-	struct sockaddr_in server_addr;
-	struct sockaddr_in clientAddr;
-	int addr_len = sizeof(clientAddr);
-	int client;
-	char sendbuf[4096] = { 0 };
-	char recvbuf[4096] = { 0 };
-	int iDataNum;
-	char logtime[32] = { 0 };
-	int accepted;
-	FILE* fptr = NULL;
-	unsigned long times = 1;
+	return timestamp ? timestamp : "time unavailable";
+}
 
-	memset(&core, 0, sizeof(core));
-
+static void server_close_socket(server_socket socket)
+{
+	if (socket == SERVER_INVALID_SOCKET)
+		return;
 #ifdef _WIN32
-	WSADATA wsaData;
-	unsigned long ul = 1;
-	// Initialize Winsock
-	ret = WSAStartup(MAKEWORD(2, 2), &wsaData);
-	if (ret != 0) {
-		printf("WSAStartup failed with error: %d\n", ret);
-		return 1;
-	}
-#endif
-
-	serverSocket = socket(AF_INET, SOCK_STREAM, 0);
-#ifdef _WIN32
-	if (serverSocket == INVALID_SOCKET)
-	{
-		printf("socket failed with error: %ld\n", WSAGetLastError());
-		WSACleanup();
+	closesocket(socket);
 #else
-	if (serverSocket < 0)
-	{
-		perror("socket");
+	close(socket);
 #endif
+}
+
+static int server_socket_error(void)
+{
+#ifdef _WIN32
+	return WSAGetLastError();
+#else
+	return errno;
+#endif
+}
+
+static void server_report_socket_error(const char *operation, int error)
+{
+#ifdef _WIN32
+	fprintf(stderr, "server: %s failed (Winsock error %d)\n", operation, error);
+#else
+	fprintf(stderr, "server: %s failed: %s\n", operation, strerror(error));
+#endif
+}
+
+static int server_socket_try_again(int error)
+{
+#ifdef _WIN32
+	return error == WSAEWOULDBLOCK || error == WSAEINTR;
+#else
+	return error == EAGAIN || error == EWOULDBLOCK || error == EINTR;
+#endif
+}
+
+static int server_set_nonblocking(server_socket socket)
+{
+#ifdef _WIN32
+	u_long enabled = 1;
+
+	return ioctlsocket(socket, FIONBIO, &enabled);
+#else
+	int flags = fcntl(socket, F_GETFL);
+
+	return flags < 0 ? -1 : fcntl(socket, F_SETFL, flags | O_NONBLOCK);
+#endif
+}
+
+static int server_configure_client(server_socket socket)
+{
+	if (server_set_nonblocking(socket)) {
+		server_report_socket_error("set client nonblocking", server_socket_error());
 		return -1;
 	}
+#if defined(SO_NOSIGPIPE) && !defined(MSG_NOSIGNAL)
+	int enabled = 1;
 
+	if (setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled))) {
+		server_report_socket_error("set SO_NOSIGPIPE", server_socket_error());
+		return -1;
+	}
+#endif
+	return 0;
+}
+
+static int server_request_separator(char value)
+{
+	return value == '\r' || value == '\n' || value == '\0';
+}
+
+static void server_consume_input(struct server_client *client, size_t count)
+{
+	client->input_len -= count;
+	memmove(client->input, client->input + count, client->input_len);
+}
+
+static enum server_request server_match_request(const char *input, size_t length, size_t *matched)
+{
+	static const struct {
+		const char *word;
+		size_t len;
+		enum server_request request;
+	} commands[] = {
+		{"data request", sizeof("data request") - 1, SERVER_REQUEST_DATA},
+		{"quit", sizeof("quit") - 1, SERVER_REQUEST_QUIT},
+	};
+
+	for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
+		size_t needed = commands[i].len;
+
+		if (memcmp(input, commands[i].word, length < needed ? length : needed))
+			continue;
+		if (length < needed)
+			return SERVER_REQUEST_INCOMPLETE;
+		*matched = needed;
+		return commands[i].request;
+	}
+	return SERVER_REQUEST_UNSUPPORTED;
+}
+
+static enum server_request server_take_request(struct server_client *client)
+{
+	size_t skip = 0, matched = 0, following;
+	enum server_request request;
+	const char *tail;
+
+	while (skip < client->input_len && server_request_separator(client->input[skip]))
+		skip++;
+	if (skip)
+		server_consume_input(client, skip);
+	if (!client->input_len)
+		return SERVER_REQUEST_INCOMPLETE;
+
+	request = server_match_request(client->input, client->input_len, &matched);
+	if (request == SERVER_REQUEST_INCOMPLETE)
+		return request;
+	if (matched) {
+		tail = client->input + matched;
+		following = client->input_len - matched;
+		/* Do not interpret a longer invalid word as a supported command. */
+		if (!following || server_request_separator(*tail) ||
+		    server_match_request(tail, following, &skip) != SERVER_REQUEST_UNSUPPORTED) {
+			server_consume_input(client, matched);
+			return request;
+		}
+	}
+
+	/* Invalid unframed bytes have no recoverable boundary. If a delimiter
+	 * was provided, retain the input after it for the next request.
+	 */
+	for (skip = 0; skip < client->input_len; skip++) {
+		if (server_request_separator(client->input[skip])) {
+			skip++;
+			break;
+		}
+	}
+	server_consume_input(client, skip);
+	return SERVER_REQUEST_UNSUPPORTED;
+}
+
+static int server_queue_data(struct server_client *client, struct sample_core *core)
+{
+	char timebuf[SERVER_TIMESTAMP_SIZE];
+	const char *timestamp = iso8601(timebuf);
+
+	if (timestamp && output_buffer_printf(&client->output, "%s;", timestamp))
+		return -1;
+	for (int i = 0; i < core->num_dump_rails; i++) {
+		int k = core->dump_rails[i];
+
+		if (output_buffer_printf(&client->output, "%s:%f;",
+					 core->board->mappings[k].name, core->pavg_server[k]))
+			return -1;
+	}
+	if (!client->output.len)
+		return -1;
+
+	/* Continue accumulating new samples while the previous window is queued.
+	 * Keep the old window until all response bytes have been handed to TCP.
+	 */
+	memcpy(client->pending_avg, core->pavg_server, sizeof(client->pending_avg));
+	memcpy(client->pending_count, core->pavg_server_data_size, sizeof(client->pending_count));
+	memset(core->pavg_server, 0, sizeof(core->pavg_server));
+	memset(core->pavg_server_data_size, 0, sizeof(core->pavg_server_data_size));
+	client->data_pending = 1;
+	return 0;
+}
+
+static void server_close_client(struct server_client *client, struct sample_core *core)
+{
+	if (client->data_pending) {
+		for (int i = 0; i < MAX_NUMBER_OF_MAPPING; i++) {
+			double old_count = client->pending_count[i];
+			double new_count = core->pavg_server_data_size[i];
+			double total = old_count + new_count;
+
+			if (old_count > 0) {
+				core->pavg_server[i] = client->pending_avg[i] * (old_count / total) +
+						      core->pavg_server[i] * (new_count / total);
+				core->pavg_server_data_size[i] = total;
+			}
+		}
+	}
+	output_buffer_free(&client->output);
+	server_close_socket(client->socket);
+	client->socket = SERVER_INVALID_SOCKET;
+	client->input_len = 0;
+	client->sent = 0;
+	client->data_pending = 0;
+}
+
+static enum server_client_status server_send_response(struct server_client *client)
+{
+	size_t left = client->output.len - client->sent;
+	int flags = 0, sent;
+
+	if (sample_time_us() >= client->send_deadline) {
+		fprintf(stderr, "server: response timed out\n");
+		return SERVER_CLIENT_ERROR;
+	}
+#ifdef MSG_NOSIGNAL
+	flags = MSG_NOSIGNAL;
+#endif
+	sent = (int)send(client->socket, client->output.data + client->sent,
+			 (int)(left > INT_MAX ? INT_MAX : left), flags);
+	if (sent < 0) {
+		int error = server_socket_error();
+
+		if (server_socket_try_again(error))
+			return SERVER_CLIENT_CONTINUE;
+		server_report_socket_error("send", error);
+		return SERVER_CLIENT_ERROR;
+	}
+	if (!sent)
+		return SERVER_CLIENT_ERROR;
+	client->sent += (size_t)sent;
+	if (client->sent == client->output.len) {
+		client->sent = 0;
+		client->output.len = 0;
+		client->data_pending = 0;
+	}
+	return SERVER_CLIENT_CONTINUE;
+}
+
+static enum server_client_status server_service_client(struct server_client *client,
+							struct sample_core *core)
+{
+	enum server_request request;
+
+	if (client->output.len)
+		return server_send_response(client);
+	request = server_take_request(client);
+	if (request == SERVER_REQUEST_INCOMPLETE) {
+		int received = (int)recv(client->socket, client->input + client->input_len,
+					 (int)(sizeof(client->input) - client->input_len), 0);
+
+		if (!received)
+			return SERVER_CLIENT_EOF;
+		if (received < 0) {
+			int error = server_socket_error();
+
+			if (server_socket_try_again(error))
+				return SERVER_CLIENT_CONTINUE;
+			server_report_socket_error("recv", error);
+			return SERVER_CLIENT_ERROR;
+		}
+		client->input_len += (size_t)received;
+		request = server_take_request(client);
+	}
+
+	switch (request) {
+	case SERVER_REQUEST_INCOMPLETE:
+		return SERVER_CLIENT_CONTINUE;
+	case SERVER_REQUEST_QUIT:
+		return SERVER_CLIENT_QUIT;
+	case SERVER_REQUEST_DATA:
+		if (server_queue_data(client, core))
+			return SERVER_CLIENT_FATAL;
+		break;
+	case SERVER_REQUEST_UNSUPPORTED:
+		if (output_buffer_printf(&client->output, "%s", "Unsupported request!"))
+			return SERVER_CLIENT_FATAL;
+		break;
+	}
+	client->send_deadline = sample_time_us() + SERVER_SEND_TIMEOUT_US;
+	return server_send_response(client);
+}
+
+static int server_monitor(struct options_setting *setting)
+{
+	struct board_info *board = get_board(setting->board);
+	struct sample_core core = {0};
+	struct server_client client = {.socket = SERVER_INVALID_SOCKET};
+	struct sockaddr_in server_addr = {0};
+	server_socket listener = SERVER_INVALID_SOCKET;
+	char logtime[SERVER_TIMESTAMP_SIZE];
+	FILE *dump = NULL;
+	int reuse = 1, ret = -1;
+
+	setting->no_release_pins = 1;
+	if (!board)
+		return -1;
+	signal(SIGINT, handle_sigint);
 #ifdef _WIN32
-	ret = ioctlsocket(serverSocket, FIONBIO, (unsigned long*)&ul);
-	if (ret == SOCKET_ERROR)
-	{
-		printf("ioctlsocket failed with error: %d\n", WSAGetLastError());
-		closesocket(serverSocket);
-		WSACleanup();
-		return -10;
+	WSADATA wsa_data;
+	int status = WSAStartup(MAKEWORD(2, 2), &wsa_data);
+
+	if (status) {
+		server_report_socket_error("WSAStartup", status);
+		return -1;
 	}
 #endif
 
-	memset(&server_addr, 0, sizeof(server_addr));
-
+	listener = socket(AF_INET, SOCK_STREAM, 0);
+	if (listener == SERVER_INVALID_SOCKET) {
+		server_report_socket_error("socket", server_socket_error());
+		goto out;
+	}
+	if (server_set_nonblocking(listener)) {
+		server_report_socket_error("set listener nonblocking", server_socket_error());
+		goto out;
+	}
 	server_addr.sin_family = AF_INET;
 	server_addr.sin_port = htons(PORT);
 	server_addr.sin_addr.s_addr = htonl(INADDR_ANY);
-
-#ifdef _WIN32
-	{
-		BOOL reuse = TRUE;
-
-		setsockopt(serverSocket, SOL_SOCKET, SO_REUSEADDR,
-			   (const char*)&reuse, sizeof(reuse));
+	if (setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, (const char *)&reuse, sizeof(reuse))) {
+		server_report_socket_error("set SO_REUSEADDR", server_socket_error());
+		goto out;
 	}
-#else
-	{
-		int reuse = 1;
-
-		setsockopt(serverSocket, SOL_SOCKET, SO_REUSEADDR,
-			   &reuse, sizeof(reuse));
+	if (bind(listener, (struct sockaddr *)&server_addr, sizeof(server_addr))) {
+		server_report_socket_error("bind", server_socket_error());
+		goto out;
 	}
-#endif
-
-	ret = bind(serverSocket, (struct sockaddr*)&server_addr, sizeof(server_addr));
-#ifdef _WIN32
-	if (ret == SOCKET_ERROR)
-	{
-		printf("bind failed with error: %d\n", WSAGetLastError());
-		closesocket(serverSocket);
-		WSACleanup();
-#else
-	if (ret < 0)
-	{
-		perror("connect");
-#endif
-		return -11;
+	if (listen(listener, 5)) {
+		server_report_socket_error("listen", server_socket_error());
+		goto out;
 	}
+	printf("[%s] listening Port %d on all IPs.\n", server_log_time(logtime), PORT);
 
-	ret = listen(serverSocket, 5);
-#ifdef _WIN32
-	if (ret == SOCKET_ERROR)
-	{
-		printf("listen failed with error: %d\n", WSAGetLastError());
-		closesocket(serverSocket);
-		WSACleanup();
-#else
-	if (ret < 0)
-	{
-		perror("listen");
-#endif
-		return -12;
-	}
+	while (!GV_MONITOR_TERMINATED) {
+		struct sockaddr_in address;
+		server_socklen addr_len = sizeof(address);
 
-retry:
-	printf("[%s] listening Port %d on all IPs.\n", iso8601(logtime), PORT);
-	accepted = 0;
-	do {
-		client = accept(serverSocket, (struct sockaddr*)&clientAddr, (socklen_t*)&addr_len);
-#ifdef _WIN32
-		if (client == INVALID_SOCKET)
-		{
-			if (WSAGetLastError() != WSAEWOULDBLOCK)
-			{
-				printf("accept failed with error: %d\n", WSAGetLastError());
-				closesocket(serverSocket);
-				WSACleanup();
-				return -10;
+		client.socket = accept(listener, (struct sockaddr *)&address, &addr_len);
+		if (client.socket == SERVER_INVALID_SOCKET) {
+			int error = server_socket_error();
+
+			if (!server_socket_try_again(error)) {
+				server_report_socket_error("accept", error);
+				goto out;
 			}
-#else
-		if (client < 0)
-		{
-			perror("accept");
-			return -10;
-#endif
-		}
-		else
-		{
-			accepted = 1;
-		}
-	} while (!accepted);
-	printf("[%s] IP is %s\n", iso8601(logtime), inet_ntoa(clientAddr.sin_addr));
-	printf("[%s] Port is %d\n", iso8601(logtime), htons(clientAddr.sin_port));
-	printf("[%s] Start collecting data...\n", iso8601(logtime));
-	printf("[%s] Waiting request message...\n", iso8601(logtime));
-
-	if (setting->dump == 1)
-	{
-		fptr = fopen(setting->dumpname, "w+");
-		if (fptr == NULL)
-		{
-			printf("\nOpen file ERROR!\nPlease check if the \"%s\" file is still opened.\nExit...\n", setting->dumpname);
-			sample_core_free(&core);
-			return -1;
-		}
-	}
-	if (sample_core_init(&core, setting, board) != 0)
-		goto err_out;
-	if (setting->dump == 1)
-		sample_dump_header(&core, fptr);
-
-	while (!GV_MONITOR_TERMINATED)
-	{
-		int sample_status = sample_core_read(&core);
-		if (sample_status < 0)
-			goto err_out;
-		if (sample_status > 0)
+			msleep(20);
 			continue;
-
-		//dump data to file
-		if (setting->dump == 1)
-			sample_dump_row(&core, fptr);
-
-#ifdef _WIN32
-		iDataNum = recv(client, recvbuf, sizeof(recvbuf) - 1, 0);
-#else
-		iDataNum = recv(client, recvbuf, sizeof(recvbuf) - 1, MSG_DONTWAIT);
-#endif
-		if (iDataNum > 0)
-		{
-			recvbuf[iDataNum] = '\0';
-			// printf("Received data: [%s]\n", recvbuf);
-			if (strcmp(recvbuf, "data request") == 0)
-			{
-				char time[32] = {0};
-				const char* timestamp = iso8601(time);
-				size_t offset = 0;
-
-				printf("[%s] Data Request.\n", iso8601(logtime));
-				sendbuf[0] = '\0';
-				if (timestamp != NULL)
-				{
-					int length = snprintf(sendbuf, sizeof(sendbuf),
-							      "%s;", timestamp);
-					if (length > 0 && (size_t)length < sizeof(sendbuf))
-						offset = (size_t)length;
-				}
-
-				for (int m = 0; m < core.n + 1; m++)
-				{
-					int k = lookup_power_index(core.showid_index, m);
-					char temp[32];
-					int length;
-
-					if (k < 0)
-						continue;
-					if (board->mappings[k].initinfo != 0)
-					{
-						if (snprintf(temp, sizeof(temp), "%lf",
-							     core.pavg_server[k]) < 0)
-							continue;
-						length = snprintf(sendbuf + offset,
-								  sizeof(sendbuf) - offset,
-								  "%s:%s;",
-								  board->mappings[k].name,
-								  temp);
-						if (length < 0 ||
-						    (size_t)length >= sizeof(sendbuf) - offset)
-							break;
-						offset += (size_t)length;
-					}
-				}
-
-				send(client, sendbuf, offset, 0);
-
-				for (int i = 0; i < MAX_NUMBER_OF_MAPPING; i++)
-				{
-					core.pavg_server[i] = 0;
-					core.pavg_server_data_size[i] = 0;
-				}
-			}
-			else if (strcmp(recvbuf, "quit") == 0)
-			{
-				printf("[%s] Client requests to exit server monitor...\n", iso8601(logtime));
-				ret = 1;
-				break;
-			} else {
-				send(client, "Unsupported request!", strlen("unsupported request!"), 0);
-			}
-		} else if (iDataNum == 0){
-			printf("[%s] Client disconnects! Stop collecting data...\n", iso8601(logtime));
-			ret = 2;
-			if (fptr != NULL)
-			{
-				fclose(fptr);
-				fptr = NULL;
-			}
-			sample_core_free(&core);
-			goto retry;
 		}
+		if (server_configure_client(client.socket)) {
+			server_close_client(&client, &core);
+			continue;
+		}
+		printf("[%s] Client connected from %s:%u\n", server_log_time(logtime),
+		       inet_ntoa(address.sin_addr), (unsigned int)ntohs(address.sin_port));
+		if (setting->dump) {
+			dump = fopen(setting->dumpname, "w");
+			if (!dump) {
+				perror(setting->dumpname);
+				goto out;
+			}
+		}
+		if (sample_core_init(&core, setting, board))
+			goto out;
+		if (dump)
+			sample_dump_header(&core, dump);
 
-		memset(recvbuf, 0, sizeof recvbuf);
+		while (!GV_MONITOR_TERMINATED) {
+			int sample_status = sample_core_read(&core);
+			enum server_client_status client_status;
 
-		times++;
+			if (sample_status < 0)
+				goto out;
+			if (!sample_status && dump)
+				sample_dump_row(&core, dump);
+			client_status = server_service_client(&client, &core);
+			if (client_status == SERVER_CLIENT_FATAL) {
+				fprintf(stderr, "server: could not format response\n");
+				goto out;
+			}
+			if (client_status == SERVER_CLIENT_QUIT) {
+				printf("[%s] Client requests to exit server monitor.\n", server_log_time(logtime));
+				goto stopped;
+			}
+			if (client_status != SERVER_CLIENT_CONTINUE)
+				break;
+		}
+		if (GV_MONITOR_TERMINATED)
+			break;
+		printf("[%s] Client disconnected.\n", server_log_time(logtime));
+		server_close_client(&client, &core);
+		sample_core_free(&core);
+		if (dump) {
+			fclose(dump);
+			dump = NULL;
+		}
 	}
 
+stopped:
+	ret = 0;
+	if (dump)
+		sample_dump_summary(&core, dump);
+out:
+	server_close_client(&client, &core);
+	server_close_socket(listener);
+	if (dump)
+		fclose(dump);
+	sample_core_free(&core);
 #ifdef _WIN32
 	WSACleanup();
 #endif
-	if (setting->dump == 1)
-	{
-		sample_dump_summary(&core, fptr);
-		fclose(fptr);
-	}
-	sample_core_free(&core);
-	return 0;
-
-err_out:
-	if (fptr)
-		fclose(fptr);
-	sample_core_free(&core);
-	return -1;
+	return ret;
 }
 
 

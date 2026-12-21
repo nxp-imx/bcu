@@ -112,6 +112,14 @@ In the interactive monitor, press `5` to open the reset menu, then type the
 boot-mode number and press Enter. Pressing Enter on an empty line selects
 the physical boot switches; an invalid selection cancels the reset.
 
+## Server requests
+
+`bcu server` accepts the fixed TCP requests `data request` and `quit` on
+port 65432. Existing clients can send each request without a delimiter;
+CR, LF and NUL separators are also accepted. A data reply keeps the
+`timestamp;rail:value;` format. TCP can split a reply across reads.
+Run the server only on a trusted network.
+
 _______________________________________________________________________________________________________
 
 ## To get support:

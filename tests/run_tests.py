@@ -11,10 +11,11 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parent.parent
-SOURCES = [
-    "tests/test_bcu.c", "tests/test_i2c.c", "tests/test_port.c", "board.c", "board_data.c", "bcu_parser.c",
-    "bcu_yaml.c", "bcu_ftdi_eeprom.c",
-]
+COMMON_SOURCES = ["board.c", "board_data.c", "bcu_parser.c", "bcu_yaml.c", "bcu_ftdi_eeprom.c"]
+TEST_SOURCES = {
+    "test_bcu": ["tests/test_bcu.c", "tests/test_i2c.c", "tests/test_port.c"],
+    "test_server": ["tests/test_server.c", "chip.c", "port.c"],
+}
 
 
 def main():
@@ -37,18 +38,18 @@ def main():
         )
         if (build / "boards_data.h").read_bytes() != (ROOT / "boards_data.h").read_bytes():
             raise SystemExit("boards_data.h is stale, regenerate it from boards.yaml")
-        binary = build / "test_bcu"
         command = [*shlex.split(os.environ.get("CC", "cc"))]
         command += shlex.split(os.environ.get("CFLAGS", "-O1 -g"))
         command += ["-std=gnu99", f"-I{build}", f"-I{ROOT}"]
         command += shlex.split(cflags)
-        command += [str(ROOT / source) for source in SOURCES]
-        command += shlex.split(os.environ.get("LDFLAGS", ""))
-        command += [*shlex.split(libs), "-lm", "-o", str(binary)]
-        subprocess.run(command, check=True)
-        # Config round trips must never open the user's BCU configuration.
-        subprocess.run([str(binary)], cwd=build, env={**os.environ, "HOME": "."},
-                       timeout=30, check=True)
+        ldflags = [*shlex.split(os.environ.get("LDFLAGS", "")), *shlex.split(libs), "-lm"]
+        for name, sources in TEST_SOURCES.items():
+            binary = build / name
+            files = [str(ROOT / source) for source in [*sources, *COMMON_SOURCES]]
+            subprocess.run([*command, *files, *ldflags, "-o", str(binary)], check=True)
+            # Config round trips must never open the user's BCU configuration.
+            subprocess.run([str(binary)], cwd=build, env={**os.environ, "HOME": "."},
+                           timeout=30, check=True)
 
 
 if __name__ == "__main__":
