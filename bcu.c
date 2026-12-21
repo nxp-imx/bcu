@@ -189,12 +189,12 @@ static void print_help(char* cmd)
 	}
 }
 
-static void lsgpio(struct options_setting* setting)
+static int lsgpio(struct options_setting* setting)
 {
 	setting->no_release_pins = 1;
 	struct board_info* board = get_board(setting->board);
 	if (board == NULL)
-		return;
+		return -1;
 	int i = 0;
 	printf("\navailable gpio:\n\n");
 	while (board->mappings[i].name != NULL)
@@ -205,6 +205,7 @@ static void lsgpio(struct options_setting* setting)
 		}
 		i++;
 	}
+	return 0;
 }
 
 static void lsboard(struct options_setting* setting)
@@ -495,11 +496,11 @@ static int get_temp(struct options_setting *setting)
 	return 0;
 }
 
-static void set_gpio(struct options_setting* setting)
+static int set_gpio(struct options_setting* setting)
 {
 	struct board_info* board = get_board(setting->board);
 	if (board == NULL)
-		return;
+		return -1;
 	void* head = NULL;
 	void* end_point;
 	char path[MAX_PATH_LENGTH];
@@ -508,7 +509,7 @@ static void set_gpio(struct options_setting* setting)
 	if (setting->output_state == -1)
 	{
 		printf("please enter a valid output state, 1 to set logic level high, 0 to set it low\n");
-		return;
+		return -1;
 	}
 
 	if (strlen(setting->path) == 0)
@@ -518,11 +519,11 @@ static void set_gpio(struct options_setting* setting)
 			printf("could not detect a valid gpio name entered\n");
 			printf("please enter the name of the gpio pin,\n");
 			printf("to see a list of available gpio pin, please use command lsgpio\n");
-			return;
+			return -1;
 
 		}
 		if (get_path(path, setting->gpio_name, board) == -1) {
-			printf("failed to find gpio path\n"); return;
+			printf("failed to find gpio path\n"); return -1;
 		}
 		end_point = build_device_linkedlist_forward(&head, path);
 	}
@@ -534,7 +535,7 @@ static void set_gpio(struct options_setting* setting)
 	if (end_point == NULL)
 	{
 		printf("set_gpio: error building device linked list\n");
-		return;
+		return -1;
 	}
 
 	//delay
@@ -558,16 +559,18 @@ static void set_gpio(struct options_setting* setting)
 		printf("%s gpio set to %d successfully\n", setting->gpio_name, setting->output_state);
 
 	//hold time
-	msleep(setting->hold);
+	if (!status)
+		msleep(setting->hold);
 
 	free_device_linkedlist_backward(end_point);
+	return status;
 }
 
-static void get_gpio_level(struct options_setting* setting)
+static int get_gpio_level(struct options_setting* setting)
 {
 	struct board_info* board = get_board(setting->board);
 	if (board == NULL)
-		return;
+		return -1;
 	void* head = NULL;
 	void* end_point;
 	char path[MAX_PATH_LENGTH];
@@ -581,11 +584,11 @@ static void get_gpio_level(struct options_setting* setting)
 			printf("could not detect a valid gpio name entered\n");
 			printf("please enter the name of the gpio pin,\n");
 			printf("to see a list of available gpio pin, please use command lsgpio\n");
-			return;
+			return -1;
 
 		}
 		if (get_path(path, setting->gpio_name, board) == -1) {
-			printf("failed to find gpio path\n"); return;
+			printf("failed to find gpio path\n"); return -1;
 		}
 		end_point = build_device_linkedlist_forward(&head, path);
 	}
@@ -597,7 +600,7 @@ static void get_gpio_level(struct options_setting* setting)
 	if (end_point == NULL)
 	{
 		printf("get_gpio_level: error building device linked list\n");
-		return;
+		return -1;
 	}
 
 	struct gpio_device* gpio = end_point;
@@ -610,6 +613,7 @@ static void get_gpio_level(struct options_setting* setting)
 		printf("get %s level=%s\n", setting->gpio_name, buff ? "HIGH" : "LOW");
 
 	free_device_linkedlist_backward(end_point);
+	return status;
 }
 
 static int set_boot_config(struct options_setting *setting, struct board_info *board)
@@ -872,47 +876,70 @@ static int get_boot_mode(struct options_setting *setting)
 	return 0;
 }
 
-static void deinitialize(struct options_setting* setting)
+static int write_named_gpio(struct board_info *board, char *name, unsigned char value)
 {
-	struct board_info* board = get_board(setting->board);
-	if (board == NULL)
-		return;
-	struct gpio_device* gpio = NULL;
-	int status = -1;
-	int mask;
+	struct gpio_device *gpio = get_gpio(name, board);
+	int status;
 
-	gpio = get_gpio("remote_en", board);
-	if (gpio == NULL)
-	{
-		printf("deinitialize: Cannot find gpio remote_en!\n");
-		return;
+	if (!gpio) {
+		fprintf(stderr, "Could not open GPIO %s\n", name);
+		return -1;
 	}
-	mask = board->mappings[get_gpio_id("remote_en", board)].initinfo & 0xF;
-	status = gpio->gpio_write(gpio, mask ? 0x00 : 0xFF); //set it off.
-	if (!status)
-		printf("%sDISABLE%s remote control: remote_en\n", g_vt_red, g_vt_default);
+	status = gpio->gpio_write(gpio, value);
 	free_gpio(gpio);
+	if (status)
+		fprintf(stderr, "Could not write GPIO %s: %d\n", name, status);
+	return status;
+}
 
-	gpio = get_gpio("bootmode_sel", board);
-	if (gpio != NULL)
-	{
-		mask = board->mappings[get_gpio_id("bootmode_sel", board)].initinfo & 0xF;
-		status = gpio->gpio_write(gpio, mask ? 0x00 : 0xFF); //set it off.
-		if (!status)
-			printf("%sDISABLE%s remote control: bootmode_sel\n", g_vt_red, g_vt_default);
-		free_gpio(gpio);
+static int deinitialize(struct options_setting *setting)
+{
+	struct board_info *board = get_board(setting->board);
+	char *const pins[] = {"remote_en", "bootmode_sel"};
+	int status = 0;
+
+	if (!board)
+		return -1;
+	for (size_t i = 0; i < sizeof(pins) / sizeof(pins[0]); i++) {
+		char *name = pins[i];
+		int index = get_gpio_id(name, board);
+		int ret;
+
+		if (index < 0) {
+			if (i == 0) {
+				fprintf(stderr, "Could not find remote_en\n");
+				status = -1;
+			}
+			continue;
+		}
+		ret = write_named_gpio(board, name, (board->mappings[index].initinfo & 0xf) ? 0x00 : 0xff);
+		if (!ret)
+			printf("%sDISABLE%s remote control: %s\n", g_vt_red, g_vt_default, name);
+		else if (!status)
+			status = ret;
 	}
 
-	gpio = get_gpio("ft_reset_boot_mode", board);
-	if (gpio != NULL)
-	{
-		status = gpio->gpio_write(gpio, 0x00);
-		msleep(50);
-		status = gpio->gpio_write(gpio, 0xFF);
-		if (!status)
+	if (have_gpio("ft_reset_boot_mode", board) == 0) {
+		struct gpio_device *gpio = get_gpio("ft_reset_boot_mode", board);
+		int ret = -1;
+
+		if (gpio) {
+			int release;
+
+			ret = gpio->gpio_write(gpio, 0x00);
+			if (!ret)
+				msleep(50);
+			release = gpio->gpio_write(gpio, 0xff);
+			free_gpio(gpio);
+			if (!ret)
+				ret = release;
+		}
+		if (!ret)
 			printf("%sRESET%s boot mode pin: ft_reset_boot_mode\n", g_vt_red, g_vt_default);
-		free_gpio(gpio);
+		else if (!status)
+			status = ret;
 	}
+	return status;
 }
 
 static int initialize(struct options_setting* setting, int isreset)
@@ -1042,226 +1069,190 @@ static int initialize(struct options_setting* setting, int isreset)
 	return 0;
 }
 
-static void reset(struct options_setting* setting)
+static int reset_sense_ranges(struct board_info *board)
 {
-	struct board_info* board = get_board(setting->board);
-	if (board == NULL)
-		return;
-	struct gpio_device* gpio = NULL;
-	int status = -1;
-	int a = 0, mask = 0;
-	char sr_name[100];
+	const char *const prefixes[] = {"SR_", "SRD_"};
 
-	status = initialize(setting, RESET_NOW);
-	if (status < 0)
-	{
-		printf("%sboard reset failed!%s\n", g_vt_red, g_vt_default);
-		return;
-	}
+	for (int i = 0; board->mappings[i].name; i++) {
+		if (board->mappings[i].type != power)
+			continue;
+		for (size_t p = 0; p < sizeof(prefixes) / sizeof(prefixes[0]); p++) {
+			char name[MAX_MAPPING_NAME_LENGTH + 4];
+			struct gpio_device *gpio;
+			int status;
 
-	printf("Set %sALL%s sense resistances to %ssmaller%s ones\n", g_vt_yellow, g_vt_default, g_vt_yellow, g_vt_default);
-	while (board->mappings[a].name != NULL)
-	{
-		if (board->mappings[a].type == power)
-		{
-			strcpy(sr_name, "SR_");
-			strcat(sr_name, board->mappings[a].name);
-GET_GPIO:
-			gpio = get_gpio(sr_name, board);
-			if (gpio == NULL)
-			{
-				a++;
+			snprintf(name, sizeof(name), "%s%s", prefixes[p], board->mappings[i].name);
+			if (have_gpio(name, board) < 0)
 				continue;
-			}
-			status = set_gpiod(gpio, 1); //set it active, use bigger range
+			gpio = get_gpio(name, board);
+			status = set_gpiod(gpio, 1);
 			free_gpio(gpio);
-
-			if (strncmp(sr_name, "SR_", 3) == 0)
-			{
-				strcpy(sr_name, "SRD_");
-				strcat(sr_name, board->mappings[a].name);
-				goto GET_GPIO;
+			if (status) {
+				fprintf(stderr, "Could not set sense range %s: %d\n", name, status);
+				return status;
 			}
 		}
-		a++;
 	}
+	return 0;
+}
 
-	printf("resetting in: %.2fs\n", (setting->hold ? (double)setting->hold : (double)board->reset_time_ms) / 1000.0);
+static int pulse_gpio(struct gpio_device *gpio, unsigned char idle, int hold_ms)
+{
+	int status = gpio->gpio_write(gpio, (unsigned char)~idle);
+	int release;
 
+	if (!status)
+		msleep(hold_ms);
+	/* An error asserting the signal does not prove it stayed inactive. */
+	release = gpio->gpio_write(gpio, idle);
+	return status ? status : release;
+}
+
+static int reset(struct options_setting *setting)
+{
+	struct board_info *board = get_board(setting->board);
+	struct gpio_device *gpio;
+	int status, index, hold;
+	unsigned char idle;
+
+	if (!board)
+		return -1;
+	index = get_gpio_id("reset", board);
+	if (index < 0) {
+		fprintf(stderr, "This board has no reset GPIO\n");
+		return -1;
+	}
+	idle = (board->mappings[index].initinfo & 0xf) ? 0xff : 0x00;
+	status = initialize(setting, RESET_NOW);
+	if (status)
+		return status;
+
+	printf("Set %sALL%s sense resistances to %ssmaller%s ones\n",
+	       g_vt_yellow, g_vt_default, g_vt_yellow, g_vt_default);
+	status = reset_sense_ranges(board);
+	if (status)
+		return status;
 	gpio = get_gpio("reset", board);
-	mask = board->mappings[get_gpio_id("reset", board)].initinfo & 0xF;
-
-	if (gpio == NULL)
-	{
-		printf("reset: error building device linked list\n");
-		goto err;
+	if (!gpio) {
+		fprintf(stderr, "Could not open reset GPIO\n");
+		return -1;
 	}
 
-	//delay
+	hold = setting->hold ? setting->hold : (int)board->reset_time_ms;
+	printf("resetting in: %.2fs\n", hold / 1000.0);
 	msleep(setting->delay);
-
-	status = gpio->gpio_write(gpio, mask ? 0x00 : 0xFF); //reset low
-	if (setting->hold)
-		msleep(setting->hold);
-	else
-	{
-		if (board->reset_time_ms <= 1000)
-			msleep(board->reset_time_ms);
-		else
-		{
-			int i;
-			for(i = board->reset_time_ms; i > 0; i = i - 1000)
-			{
-				printf("\b\b%ds", i / 1000);
-				fflush(stdout);
-				msleep(1000);
-			}
-		}
-	}
-	printf("\n%s%s", g_vt_return_last_line, g_vt_clear_line);
-
-	status |= gpio->gpio_write(gpio, mask ? 0xFF : 0x00) << 1;//reset high
-
+	status = pulse_gpio(gpio, idle, hold);
 	free_gpio(gpio);
-
-	if (setting->boot_mode_hex == -1)
-	{
-		if (have_gpio("bootmode_sel", board) != -1)
-		{
-			gpio = get_gpio("bootmode_sel", board);
-			if (gpio == NULL)
-			{
-				printf("reset: error building device linked list\n");
-				goto err;
-			}
-			status |= gpio->gpio_write(gpio, 0xFF) << 2; //bootmode_sel high to disable it.
-			free_gpio(gpio);
-
-			msleep(10);
-
-			gpio = get_gpio("reset", board);
-			mask = board->mappings[get_gpio_id("reset", board)].initinfo & 0xF;
-			if (gpio == NULL)
-			{
-				printf("reset: error building device linked list\n");
-				goto err;
-			}
-			status |= gpio->gpio_write(gpio, mask ? 0xFF : 0x00) << 3; //reset high
-			free_gpio(gpio);
-
-			if (!status)
-			{
-				printf("%sDISABLE%s remote bootmode control, boot by %sBOOT SWITCH%s\n", g_vt_red, g_vt_default, g_vt_yellow, g_vt_default);
-				printf("remote control is still %sENABLED%s\n", g_vt_green, g_vt_default);
-			}
-		}
-		else
-		{
-			gpio = get_gpio("remote_en", board);
-			mask = board->mappings[get_gpio_id("remote_en", board)].initinfo & 0xF;
-			if (gpio == NULL)
-			{
-				printf("reset: error building device linked list\n");
-				goto err;
-			}
-			status |= gpio->gpio_write(gpio, mask ? 0x00 : 0xFF) << 2; //remote_en low
-			if (!status)
-				printf("%sDISABLE%s remote control, boot by %sBOOT SWITCH%s\n", g_vt_red, g_vt_default, g_vt_yellow, g_vt_default);
-			free_gpio(gpio);
-		}
+	if (status) {
+		fprintf(stderr, "reset failed: %d\n", status);
+		return status;
 	}
 
-	if (status)
-		printf("reset failed, error = 0x%x\n", status);
-	else
-		printf("reset successfully\n");
-
-	return;
-
-err:
-	deinitialize(setting);
-	return;
+	if (setting->boot_mode_hex == -1) {
+		if (have_gpio("bootmode_sel", board) == 0) {
+			status = write_named_gpio(board, "bootmode_sel", 0xff);
+			if (!status) {
+				msleep(10);
+				status = write_named_gpio(board, "reset", idle);
+			}
+		} else {
+			index = get_gpio_id("remote_en", board);
+			if (index < 0) {
+				fprintf(stderr, "Could not find remote_en\n");
+				return -1;
+			}
+			status = write_named_gpio(board, "remote_en",
+						   (board->mappings[index].initinfo & 0xf) ? 0x00 : 0xff);
+		}
+		if (status)
+			return status;
+		printf("%sDISABLE%s remote bootmode control, boot by %sBOOT SWITCH%s\n",
+		       g_vt_red, g_vt_default, g_vt_yellow, g_vt_default);
+	}
+	printf("reset successfully\n");
+	return 0;
 }
 
-static void reset_board(struct options_setting* setting)
+static int reset_board(struct options_setting *setting)
 {
-	int save_enable_exit_handler = enable_exit_handler;
+	int saved = enable_exit_handler;
+	int status;
 
-	if (setting->keep_settings <= 0)
-		enable_exit_handler = 1;
-	else
-		enable_exit_handler = 0;
+	enable_exit_handler = setting->keep_settings <= 0;
+	status = reset(setting);
+	if (enable_exit_handler) {
+		int ret;
 
-	reset(setting);
-
-	if (enable_exit_handler)
-	{
 		msleep(500);
-		deinitialize(setting);
-		printf("deinitialized the BCU settings, BOOTMODE returns to %sBOOT SWITCH%s.\n", g_vt_yellow, g_vt_default);
-		printf("use [%s-keep%s] to keep BCU settings after exited reset command\n", g_vt_green, g_vt_default);
+		ret = deinitialize(setting);
+		if (!status)
+			status = ret;
+		if (!ret) {
+			printf("deinitialized the BCU settings, BOOTMODE returns to %sBOOT SWITCH%s.\n",
+			       g_vt_yellow, g_vt_default);
+			printf("use [%s-keep%s] to keep BCU settings after exited reset command\n",
+			       g_vt_green, g_vt_default);
+		}
 	}
-
-	enable_exit_handler = save_enable_exit_handler;
+	enable_exit_handler = saved;
+	return status;
 }
 
-static void onoff(struct options_setting* setting, int delay_ms, int is_init)
+static int onoff(struct options_setting *setting, int delay_ms, int is_init)
 {
-	struct board_info* board = get_board(setting->board);
-	if (board == NULL)
-		return;
-	struct gpio_device* gpio = NULL;
-	int status = -1;
-	int mask;
+	struct board_info *board = get_board(setting->board);
+	struct gpio_device *gpio;
+	int status, index;
+	unsigned char idle;
 
-	if (is_init)
-		initialize(setting, INIT_WITHOUT_BOOTMODE);
-
-	if (delay_ms == 0)
-		delay_ms = 500;
-
-	gpio = get_gpio("onoff", board);
-	if (gpio == NULL)
-	{
-		printf("onoff: error building device linked list\n");
-		return;
+	if (!board)
+		return -1;
+	index = get_gpio_id("onoff", board);
+	if (index < 0) {
+		fprintf(stderr, "This board has no ON/OFF GPIO\n");
+		return -1;
 	}
-
+	if (is_init) {
+		status = initialize(setting, INIT_WITHOUT_BOOTMODE);
+		if (status)
+			return status;
+	}
+	gpio = get_gpio("onoff", board);
+	if (!gpio)
+		return -1;
+	if (!delay_ms)
+		delay_ms = 500;
 	printf("onoff button will be pressed for %dms\n", delay_ms);
-
-	mask = board->mappings[get_gpio_id("onoff", board)].initinfo & 0xF;
-
-	status = gpio->gpio_write(gpio, mask ? 0x00 : 0xFF); //set it off.
-	msleep(delay_ms);
-	status = gpio->gpio_write(gpio, mask ? 0xFF : 0x00); //set it on.
-
+	idle = (board->mappings[index].initinfo & 0xf) ? 0xff : 0x00;
+	status = pulse_gpio(gpio, idle, delay_ms);
 	free_gpio(gpio);
-
 	if (status)
-		printf("onoff execute failed, error = 0x%x\n", status);
+		fprintf(stderr, "onoff execute failed: %d\n", status);
 	else
 		printf("onoff execute successfully\n");
+	return status;
 }
 
-static void onoff_board(struct options_setting* setting, int delay_ms, int is_init)
+static int onoff_board(struct options_setting *setting, int delay_ms, int is_init)
 {
-	int save_enable_exit_handler = enable_exit_handler;
+	int saved = enable_exit_handler;
+	int status;
 
-	if (setting->keep_settings <= 0)
-		enable_exit_handler = 1;
-	else
-		enable_exit_handler = 0;
+	enable_exit_handler = setting->keep_settings <= 0;
+	status = onoff(setting, delay_ms, is_init);
+	if (enable_exit_handler) {
+		int ret;
 
-	onoff(setting, delay_ms, is_init);
-
-	if (enable_exit_handler)
-	{
 		msleep(500);
-		deinitialize(setting);
-		printf("use [%s-keep%s] to keep BCU settings after exited onoff command\n", g_vt_green, g_vt_default);
+		ret = deinitialize(setting);
+		if (!status)
+			status = ret;
+		if (!ret)
+			printf("use [%s-keep%s] to keep BCU settings after exited onoff command\n",
+			       g_vt_green, g_vt_default);
 	}
-
-	enable_exit_handler = save_enable_exit_handler;
+	enable_exit_handler = saved;
+	return status;
 }
 
 static int monitor_size(int columns_or_rows)
@@ -1422,78 +1413,82 @@ static int get_msecond(unsigned long* current_time)
 
 }
 
-static int eeprom(struct options_setting* setting)
+static int eeprom_operation(struct options_setting *setting, struct board_info *board,
+			     struct eeprom_device *eeprom)
 {
-	void* head = NULL;
-	void* end_point;
-	int j = 0;
 	int status;
-	setting->no_release_pins = 1;
 
-	struct board_info* board=get_board(setting->board);
-	if (board == NULL)
+	switch (setting->eeprom_function) {
+	case PARSER_EEPROM_READ_AND_PRINT:
+		return bcu_ftdi_eeprom_print(eeprom);
+	case PARSER_EEPROM_WRITE_DEFAULT:
+		if (!board->eeprom_data)
+			return -1;
+		status = bcu_ftdi_eeprom_write_default(eeprom, board->eeprom_data);
+		if (!status && setting->eeprom_usr_sn)
+			status = bcu_ftdi_eeprom_update_usr_sn(eeprom, setting->eeprom_usr_sn);
+		if (!status && setting->eeprom_board_rev[0])
+			status = bcu_ftdi_eeprom_update_board_rev(eeprom, setting->eeprom_board_rev);
+		if (!status && setting->eeprom_soc_rev[0])
+			status = bcu_ftdi_eeprom_update_soc_rev(eeprom, setting->eeprom_soc_rev);
+		if (!status)
+			status = bcu_ftdi_eeprom_print(eeprom);
+		if (!status)
+			printf("Wrote %s default values to EEPROM\n", setting->board);
+		return status;
+	case PARSER_EEPROM_UPDATE_USER_SN:
+		status = bcu_ftdi_eeprom_update_usr_sn(eeprom, setting->eeprom_usr_sn);
+		return status ? status : bcu_ftdi_eeprom_print(eeprom);
+	case PARSER_EEPROM_UPDATE_FTDI_SN:
+		status = bcu_ftdi_eeprom_update_ftdi_sn(eeprom, (unsigned char *)setting->eeprom_ftdi_sn);
+		return status ? status : bcu_ftdi_eeprom_print(eeprom);
+	case PARSER_EEPROM_ERASE:
+		return bcu_ftdi_eeprom_erase(eeprom);
+	default:
 		return -1;
+	}
+}
 
-	while(board->mappings[j].name != NULL)
-	{
-		if(board->mappings[j].type == ftdi_eeprom || board->mappings[j].type == bcu_eeprom)
-		{
-			printf("\n>>>>>> Registered %s EEPROM on board >>>>>>\n", board->mappings[j].type == ftdi_eeprom ? "FTDI" : "AT24Cxx");
-			end_point = build_device_linkedlist_forward(&head, board->mappings[j].path);
-			if (end_point == NULL)
-			{
-				printf("eeprom: error building device linked list\n");
-				return -2;
-			}
+static int eeprom(struct options_setting *setting)
+{
+	struct board_info *board = get_board(setting->board);
+	int found = 0;
 
-			struct eeprom_device* eeprom = end_point;
-			status = 0;
-			switch (setting->eeprom_function)
-			{
-			case PARSER_EEPROM_READ_AND_PRINT:
-				bcu_ftdi_eeprom_print(eeprom);
-				break;
-			case PARSER_EEPROM_READ_TO_FILE:
-				break;
-			case PARSER_EEPROM_WRITE_DEFAULT:
-				if (!bcu_ftdi_eeprom_write_default(eeprom, board->eeprom_data))
-					printf("Write %s default values to FTDI EEPROM successfully\n", setting->board);
-				if (setting->eeprom_usr_sn &&
-				    bcu_ftdi_eeprom_update_usr_sn(eeprom, setting->eeprom_usr_sn))
-					status = -1;
-				if (!status && setting->eeprom_board_rev[0] != 0 &&
-				    bcu_ftdi_eeprom_update_board_rev(eeprom, setting->eeprom_board_rev))
-					status = -1;
-				if (!status && setting->eeprom_soc_rev[0] != 0 &&
-				    bcu_ftdi_eeprom_update_soc_rev(eeprom, setting->eeprom_soc_rev))
-					status = -1;
-				if (!status)
-					bcu_ftdi_eeprom_print(eeprom);
-				break;
-			case PARSER_EEPROM_WRITE_FROM_FILE:
-				break;
-			case PARSER_EEPROM_UPDATE_USER_SN:
-				bcu_ftdi_eeprom_update_usr_sn(eeprom, setting->eeprom_usr_sn);
-				bcu_ftdi_eeprom_print(eeprom);
-				break;
-			case PARSER_EEPROM_UPDATE_FTDI_SN:
-				bcu_ftdi_eeprom_update_ftdi_sn(eeprom, (unsigned char *)setting->eeprom_ftdi_sn);
-				bcu_ftdi_eeprom_print(eeprom);
-				break;
-			case PARSER_EEPROM_ERASE:
-				bcu_ftdi_eeprom_erase(eeprom);
-				break;
-			default:
-				break;
-			}
-			free_device_linkedlist_backward(end_point);
-			head = NULL;
-			if (status)
-				return status;
-		}
-		j++;
+	setting->no_release_pins = 1;
+	if (!board)
+		return -1;
+	if (!setting->eeprom_function || setting->eeprom_function == PARSER_EEPROM_READ_TO_FILE ||
+	    setting->eeprom_function == PARSER_EEPROM_WRITE_FROM_FILE) {
+		fprintf(stderr, "Specify a supported EEPROM operation\n");
+		return -1;
 	}
 
+	for (struct mapping *m = board->mappings; m->name; m++) {
+		struct eeprom_device *dev;
+		void *head = NULL;
+		int status;
+
+		if (m->type != ftdi_eeprom && m->type != bcu_eeprom)
+			continue;
+		found = 1;
+		printf("\n>>>>>> Registered %s EEPROM on board >>>>>>\n",
+		       m->type == ftdi_eeprom ? "FTDI" : "AT24Cxx");
+		dev = build_device_linkedlist_forward(&head, m->path);
+		if (!dev) {
+			fprintf(stderr, "Could not open EEPROM %s\n", m->name);
+			return -1;
+		}
+		status = eeprom_operation(setting, board, dev);
+		free_device_linkedlist_backward(&dev->device);
+		if (status) {
+			fprintf(stderr, "EEPROM operation on %s failed: %d\n", m->name, status);
+			return status;
+		}
+	}
+	if (!found) {
+		fprintf(stderr, "This board has no identity EEPROM mapping\n");
+		return -1;
+	}
 	return 0;
 }
 
@@ -2337,14 +2332,14 @@ static void sample_dump_summary(struct sample_core *core, FILE *fptr)
 	fprintf(fptr, "\n");
 }
 
-static void monitor(struct options_setting* setting)
+static int monitor(struct options_setting* setting)
 {
 	signal(SIGINT, handle_sigint);
 	setting->no_release_pins = 1;
 	struct board_info* board = get_board(setting->board);
 	if (board == NULL) {
 		// printf("entered board model are not supported.\n");
-		return;
+		return -1;
 	}
 
 	struct sample_core core;
@@ -2363,7 +2358,7 @@ static void monitor(struct options_setting* setting)
 		if (fptr == NULL)
 		{
 			printf("\nOpen file ERROR!\nPlease check if the \"%s\" file is still opened.\nExit...\n", setting->dumpname);
-			return;
+			return -1;
 		}
 	}
 	if (sample_core_init(&core, setting, board) != 0)
@@ -2897,14 +2892,6 @@ static void monitor(struct options_setting* setting)
 				if (!setting->nodisplay)
 					input_num = catch_input_char_block() - '0';
 
-				setting->boot_mode_hex = board->boot_modes[input_num].boot_mode_hex;
-				if (board->boot_configs != NULL)
-				{
-					for (int bootcfg_n = 0; bootcfg_n < MAX_BOOT_CONFIG_BYTE; bootcfg_n++)
-					{
-						setting->boot_config_hex[bootcfg_n] = board->boot_configs[input_num].boot_config_hex[bootcfg_n];
-					}
-				}
 				if (input_num >= bootmodenum || input_num < 0)
 				{
 					printf("Will boot from BOOT SWITCH, input=0x%x%s\n", input_num, g_vt_clear_line);
@@ -2914,12 +2901,24 @@ static void monitor(struct options_setting* setting)
 				}
 				else
 				{
+					const char *name = board->boot_modes[input_num].name;
+
+					setting->boot_mode_hex = board->boot_modes[input_num].boot_mode_hex;
+					for (struct boot_config *config = board->boot_configs;
+					     config && config->name; config++) {
+						if (strcmp(config->name, name) != 0)
+							continue;
+						for (int i = 0; i < MAX_BOOT_CONFIG_BYTE; i++)
+							setting->boot_config_hex[i] = config->boot_config_hex[i];
+						break;
+					}
 					if (setting->dump == 1 && !setting->pmt)
-						fprintf(fptr, "HOT-KEY %d PRESSED: Reset the board from %s\n", hotkey_index, board->boot_modes[input_num].name);
+						fprintf(fptr, "HOT-KEY %d PRESSED: Reset the board from %s\n", hotkey_index, name);
 				}
 
 				sample_release_path(&core);
-				reset(setting);
+				if (reset(setting))
+					goto err_out;
 				ft4232h_i2c_remove_all(enable_exit_handler);
 				for (int i = 0; i < core.num_pacs; i++) {
 					core.pacs[i].configured = 0;
@@ -2951,7 +2950,8 @@ static void monitor(struct options_setting* setting)
 			case 6:
 				printf("\nSimulate pressing the ON/OFF button once shortly%s\n", g_vt_clear_line);
 				sample_release_path(&core);
-				onoff(setting, 500, DONT_INIT);
+				if (onoff(setting, 500, DONT_INIT))
+					goto err_out;
 				if (setting->dump == 1 && !setting->pmt)
 					fprintf(fptr, "HOT-KEY %d PRESSED: Resume the board\n", hotkey_index);
 				break;
@@ -2978,7 +2978,8 @@ static void monitor(struct options_setting* setting)
 			}
 			setting->ptc_temp = num / 100.0;
 			sample_release_path(&core);
-			ptc_set_current_temperature(setting);
+			if (ptc_set_current_temperature(setting))
+				goto err_out;
 		}
 
 		if (isalpha(ch) && setting->rangefixed == 0 && !setting->nodisplay)
@@ -3011,7 +3012,7 @@ static void monitor(struct options_setting* setting)
 	printf("%s", g_vt_clear);
 	printf("%s", g_vt_home);
 	output_buffer_free(&frame);
-	return;
+	return 0;
 
 err_out:
 	monitor_terminal_leave();
@@ -3019,6 +3020,7 @@ err_out:
 	if (fptr)
 		fclose(fptr);
 	output_buffer_free(&frame);
+	return -1;
 }
 
 
@@ -3454,81 +3456,29 @@ unclear:
 	return -1;
 }
 
-static int lsftdi(struct options_setting* setting)
+static int lsftdi(struct options_setting *setting)
 {
-	// int temp = 0;
-	// ft_list_devices(NULL, &temp, LIST_DEVICE_MODE_PRINT);
+	char ids[MAX_NUMBER_OF_USB_DEVICES][MAX_LOCATION_ID_LENGTH];
+	int count = 0, status = 0;
 
-
-	int board_num = 0;
 	setting->no_release_pins = 1;
-	char location_id_str[MAX_NUMBER_OF_USB_DEVICES][MAX_LOCATION_ID_LENGTH];
 	if (!setting->auto_find_board)
-		return ft_list_devices(location_id_str, &board_num, LIST_DEVICE_MODE_PRINT);
-	else
-	{
-		if (ft_list_devices(location_id_str, &board_num, LIST_DEVICE_MODE_OUTPUT) ||
-		    board_num == 0)
-			return -1;
+		return ft_list_devices(ids, &count, LIST_DEVICE_MODE_PRINT);
+	if (ft_list_devices(ids, &count, LIST_DEVICE_MODE_OUTPUT) || !count)
+		return -1;
 
-		if (board_num > 1)
-		{
-			printf("There are %d boards on this host. Please add [-board=] and [-id=] option.\n", board_num);
-			for (int j = 0; j < board_num; j++)
-			{
-				strcpy(GV_LOCATION_ID, location_id_str[j]);
-				switch (find_board_by_eeprom(setting))
-				{
-				case 0:
-					printf("Auto recognized the board %s is on location_id=%s\n", setting->board, GV_LOCATION_ID);
-					break;
-				case -1:
-				{
-					printf("Can't auto recognize the board on location_id=%s...\n", GV_LOCATION_ID);
-					// strcpy(setting.board, "");
-				}break;
-				case -2:
-				{
-					printf("Can't open FTDI channel on location_id=%s...\n", GV_LOCATION_ID);
-					return -2;
-				}break;
-				
-				default:
-					break;
-				}
-			}
+	for (int i = 0; i < count; i++) {
+		struct options_setting probe = {0};
 
-			return -1;
-		}
-		else
-		{
-			switch (find_board_by_eeprom(setting))
-			{
-			case 0:
-				printf("Auto recognized the board: %s\n", setting->board);
-				break;
-			case -1:
-			{
-				printf("Can't auto recognize the board...Please try to add [-board=] option.\n");
-				return -2;
-				// printf("For now, only 8MPLUSLPD4-CPU don't have eeprom. Assuming use \"imx8mpevk\"...\n");
-				// printf("Please also notice if there is any other board connected to this host.\n");
-				// printf("Try \"bcu lsftdi\" to find the right -id=...\n");
-				// strcpy(setting.board, "imx8mpevk");
-			}break;
-			case -2:
-			{
-				printf("Can't open FTDI channel...Please try to add [-board=] option.\n");
-				return -2;
-			}break;
-			
-			default:
-				break;
-			}
+		strcpy(GV_LOCATION_ID, ids[i]);
+		if (find_board_by_eeprom(&probe)) {
+			fprintf(stderr, "Could not identify the board at %s\n", ids[i]);
+			status = -1;
+		} else {
+			printf("Auto recognized the board %s on location_id=%s\n", probe.board, ids[i]);
 		}
 	}
-
-	return 0;
+	return status;
 }
 
 static int enable_vt_mode()
@@ -3588,202 +3538,202 @@ void terminateBCU(void)
 	ft4232h_i2c_remove_all(enable_exit_handler);
 }
 
-static int release_pins_before_exit(struct options_setting* setting)
+static int release_pins_before_exit(struct options_setting *setting)
 {
+	struct board_info *board;
+	struct options_setting release;
+	int status = 0;
 
 	if (setting->no_release_pins)
-	{
 		return 0;
-	}
-
-	struct board_info* board = get_board(setting->board);
-	if (board == NULL || !board->gpio_on_exit)
-	{
+	board = get_board(setting->board);
+	if (!board || !board->gpio_on_exit || !board->gpio_on_exit[0].name)
 		return 0;
+
+	release = *setting;
+	release.path[0] = '\0';
+	release.delay = 0;
+	release.hold = 0;
+	printf("\nReleasing pins before exit:\n");
+	for (int i = 0; board->gpio_on_exit[i].name; i++) {
+		strcpy(release.gpio_name, board->gpio_on_exit[i].name);
+		release.output_state = board->gpio_on_exit[i].value;
+		if (set_gpio(&release))
+			status = -1;
 	}
-
-	int i = 0;
-	while (board->gpio_on_exit[i].name != NULL)
-	{
-		if (i == 0)
-		{
-			setting->hold = 0;
-			printf("\nReleasing pins before exit:\n");
-		}
-		strcpy(setting->gpio_name, board->gpio_on_exit[i].name);
-		setting->output_state = board->gpio_on_exit[i].value;
-		set_gpio(setting);
-		i++;
-	}
-	return 1;
+	return status ? status : 1;
 }
 
-static void cmd_lsgpio(struct options_setting *setting, int argc, char **argv)
+static int cmd_lsgpio(struct options_setting *setting, int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	lsgpio(setting);
+	return lsgpio(setting);
 }
 
-static void cmd_set_gpio(struct options_setting *setting, int argc, char **argv)
+static int cmd_set_gpio(struct options_setting *setting, int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	set_gpio(setting);
+	return set_gpio(setting);
 }
 
-static void cmd_get_gpio_level(struct options_setting *setting, int argc, char **argv)
+static int cmd_get_gpio_level(struct options_setting *setting, int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	get_gpio_level(setting);
+	return get_gpio_level(setting);
 }
 
-static void cmd_set_boot_mode(struct options_setting *setting, int argc, char **argv)
+static int cmd_set_boot_mode(struct options_setting *setting, int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	set_boot_mode(setting);
+	return set_boot_mode(setting);
 }
 
-static void cmd_get_boot_mode(struct options_setting *setting, int argc, char **argv)
+static int cmd_get_boot_mode(struct options_setting *setting, int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	get_boot_mode(setting);
+	return get_boot_mode(setting);
 }
 
-static void cmd_help(struct options_setting *setting, int argc, char **argv)
+static int cmd_help(struct options_setting *setting, int argc, char **argv)
 {
-	(void)setting;
+	setting->no_release_pins = 1;
 	if (argc == 2)
 		print_help(NULL);
 	if (argc == 3)
 		print_help(argv[2]);
+	return 0;
 }
 
-static void cmd_eeprom(struct options_setting *setting, int argc, char **argv)
+static int cmd_eeprom(struct options_setting *setting, int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	(void)eeprom(setting);
+	return eeprom(setting);
 }
 
-static void cmd_monitor(struct options_setting *setting, int argc, char **argv)
+static int cmd_monitor(struct options_setting *setting, int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	monitor(setting);
+	return monitor(setting);
 }
 
-static void cmd_server(struct options_setting *setting, int argc, char **argv)
+static int cmd_server(struct options_setting *setting, int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	(void)server_monitor(setting);
+	return server_monitor(setting);
 }
 
-static void cmd_get_temp(struct options_setting *setting, int argc, char **argv)
+static int cmd_get_temp(struct options_setting *setting, int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	get_temp(setting);
+	return get_temp(setting);
 }
 
-static void cmd_ptc_set_target(struct options_setting *setting, int argc, char **argv)
+static int cmd_ptc_set_target(struct options_setting *setting, int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	ptc_set_target_temperature(setting);
+	return ptc_set_target_temperature(setting);
 }
 
-static void cmd_ptc_set_curr_temp(struct options_setting *setting, int argc, char **argv)
+static int cmd_ptc_set_curr_temp(struct options_setting *setting, int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	ptc_set_current_temperature(setting);
+	return ptc_set_current_temperature(setting);
 }
 
-static void cmd_ptc_get_temp(struct options_setting *setting, int argc, char **argv)
+static int cmd_ptc_get_temp(struct options_setting *setting, int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	ptc_get_temperature(setting);
+	return ptc_get_temperature(setting);
 }
 
-static void cmd_ptc_get_is_stable(struct options_setting *setting, int argc, char **argv)
+static int cmd_ptc_get_is_stable(struct options_setting *setting, int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	ptc_get_is_stable(setting);
+	return ptc_get_is_stable(setting);
 }
 
-static void cmd_ptc_get_is_enable(struct options_setting *setting, int argc, char **argv)
+static int cmd_ptc_get_is_enable(struct options_setting *setting, int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	ptc_get_is_enable(setting);
+	return ptc_get_is_enable(setting);
 }
 
-static void cmd_lsftdi(struct options_setting *setting, int argc, char **argv)
+static int cmd_lsftdi(struct options_setting *setting, int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	(void)lsftdi(setting);
+	return lsftdi(setting);
 }
 
-static void cmd_lsboard(struct options_setting *setting, int argc, char **argv)
+static int cmd_lsboard(struct options_setting *setting, int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
 	lsboard(setting);
+	return 0;
 }
 
-static void cmd_lsbootmode(struct options_setting *setting, int argc, char **argv)
+static int cmd_lsbootmode(struct options_setting *setting, int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	(void)lsbootmode(setting, LSBOOTMODE_NSHOWID);
+	setting->no_release_pins = 1;
+	return lsbootmode(setting, LSBOOTMODE_NSHOWID) < 0 ? -1 : 0;
 }
 
-static void cmd_reset(struct options_setting *setting, int argc, char **argv)
+static int cmd_reset(struct options_setting *setting, int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	reset_board(setting);
+	return reset_board(setting);
 }
 
-static void cmd_onoff(struct options_setting *setting, int argc, char **argv)
+static int cmd_onoff(struct options_setting *setting, int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	onoff_board(setting, setting->hold, INIT_NOW);
+	return onoff_board(setting, setting->hold, INIT_NOW);
 }
 
-static void cmd_init(struct options_setting *setting, int argc, char **argv)
+static int cmd_init(struct options_setting *setting, int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	(void)initialize(setting, DONT_RESET);
+	return initialize(setting, DONT_RESET);
 }
 
-static void cmd_deinit(struct options_setting *setting, int argc, char **argv)
+static int cmd_deinit(struct options_setting *setting, int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	deinitialize(setting);
+	return deinitialize(setting);
 }
 
-static void cmd_version(struct options_setting *setting, int argc, char **argv)
+static int cmd_version(struct options_setting *setting, int argc, char **argv)
 {
-	(void)setting;
 	(void)argc;
 	(void)argv;
+	setting->no_release_pins = 1;
+	return 0;
 }
 
 struct command {
 	const char *name;
-	void (*handler)(struct options_setting *setting, int argc, char **argv);
+	int (*handler)(struct options_setting *setting, int argc, char **argv);
 };
 
 static const struct command commands[] = {
@@ -3811,6 +3761,29 @@ static const struct command commands[] = {
 	{"deinit", cmd_deinit},
 	{"version", cmd_version},
 };
+
+static int run_command(const char *name, struct options_setting *setting, int argc, char **argv)
+{
+	for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
+		int status, released;
+
+		if (strcmp(name, commands[i].name))
+			continue;
+		status = commands[i].handler(setting, argc, argv);
+		released = release_pins_before_exit(setting);
+		if (status || released < 0) {
+			fprintf(stderr, "%s failed (%d)\n", name, status ? status : released);
+			return EXIT_FAILURE;
+		}
+		if (!released && !setting->no_release_pins)
+			printf("No pins release before exit required.\n");
+		printf("done\n");
+		return EXIT_SUCCESS;
+	}
+	fprintf(stderr, "Invalid command: %s\n", name);
+	print_help(NULL);
+	return EXIT_FAILURE;
+}
 
 int main(int argc, char** argv)
 {
@@ -3938,34 +3911,8 @@ int main(int argc, char** argv)
 		break;
 	}
 
-	const struct command *command = NULL;
+	int status = run_command(cmd, &setting, argc, argv);
 
-	for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++)
-	{
-		if (strcmp(cmd, commands[i].name) == 0)
-		{
-			command = &commands[i];
-			break;
-		}
-	}
-	if (command != NULL)
-	{
-		command->handler(&setting, argc, argv);
-	}
-	else
-	{
-		printf("%s is a invalid command\n\n", cmd);
-		setting.no_release_pins = 1;
-		print_help(NULL);
-	}
-
-	// exit by setting required pins to a predefined state
-	if(!release_pins_before_exit(&setting) && !setting.no_release_pins)
-	{
-		printf("No pins release before exit required.\n");
-	}
-	
-	printf("done\n");
 	free(setting.dumpname);
-	return 0;
+	return status;
 }

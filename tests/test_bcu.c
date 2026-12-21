@@ -446,6 +446,90 @@ static void test_boot_eeprom_errors(void)
 	mock_eeprom.eeprom_write = NULL;
 }
 
+static int mock_identity_reads, mock_identity_writes, mock_erase_status;
+
+static int mock_identity_read(void *device, unsigned char *data, unsigned int address,
+			      int size, unsigned char *serial)
+{
+	(void)device;
+	(void)data;
+	(void)address;
+	(void)size;
+	(void)serial;
+	mock_identity_reads++;
+	return -1;
+}
+
+static int mock_identity_write(void *device, unsigned char *data, unsigned int address,
+			       int size, unsigned char *serial)
+{
+	(void)device;
+	(void)data;
+	assert(address == BCU_FTDI_EEPROM_UAREA_SADDR && size == BCU_FTDI_EEPROM_USE_LEN && serial);
+	mock_identity_writes++;
+	return 4; /* D2XX errors are positive. */
+}
+
+static int mock_identity_erase(void *device)
+{
+	assert(device == &mock_eeprom);
+	return mock_erase_status;
+}
+
+static void test_command_errors(void)
+{
+	struct options_setting setting = {0};
+	struct ftdi_eeprom_user_area template = {0};
+	struct board_info board = {.eeprom_data = &template};
+	char *eeprom_argv[] = {"bcu", "eeprom", NULL};
+	char *gpio_argv[] = {"bcu", "set_gpio", NULL};
+
+	set_options_default(&setting);
+	strcpy(setting.board, "imx91qsb");
+	setting.eeprom_function = PARSER_EEPROM_ERASE;
+	mock_eeprom.eeprom_erase = mock_identity_erase;
+	mock_erase_status = 4;
+	assert(run_command("eeprom", &setting, 2, eeprom_argv) == EXIT_FAILURE);
+	mock_erase_status = 0;
+	assert(run_command("eeprom", &setting, 2, eeprom_argv) == EXIT_SUCCESS);
+
+	mock_eeprom.eeprom_read = mock_identity_read;
+	mock_eeprom.eeprom_write = mock_identity_write;
+	setting.eeprom_function = PARSER_EEPROM_WRITE_DEFAULT;
+	setting.eeprom_usr_sn = 1;
+	assert(eeprom_operation(&setting, &board, &mock_eeprom) != 0);
+	assert(mock_identity_writes == 1 && mock_identity_reads == 0);
+	mock_eeprom.eeprom_read = NULL;
+	mock_eeprom.eeprom_write = NULL;
+	mock_eeprom.eeprom_erase = NULL;
+
+	mock_build_fails = 1;
+	strcpy(setting.gpio_name, "reset");
+	setting.output_state = 1;
+	assert(run_command("set_gpio", &setting, 2, gpio_argv) == EXIT_FAILURE);
+	mock_build_fails = 0;
+}
+
+static int pulse_calls, pulse_fail;
+
+static int mock_pulse_write(void *gpio, unsigned char value)
+{
+	(void)gpio;
+	assert(value == (pulse_calls == 0 ? 0x00 : 0xff));
+	return ++pulse_calls == pulse_fail ? -1 : 0;
+}
+
+static void test_pulse_errors(void)
+{
+	struct gpio_device gpio = {.gpio_write = mock_pulse_write};
+
+	for (pulse_fail = 1; pulse_fail <= 2; pulse_fail++) {
+		pulse_calls = 0;
+		assert(pulse_gpio(&gpio, 0xff, 1) != 0);
+		assert(pulse_calls == 2);
+	}
+}
+
 static void test_group_member_mapping_index(void)
 {
 	struct mapping mappings[] = {
@@ -882,6 +966,8 @@ int main(void)
 	test_chip_specification_lookup();
 	test_custom_boot_config();
 	test_boot_eeprom_errors();
+	test_command_errors();
+	test_pulse_errors();
 	test_group_member_mapping_index();
 	test_version_compare();
 	test_board_table();
