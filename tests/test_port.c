@@ -12,7 +12,6 @@
 #define ftdi_usb_purge_buffers mock_ftdi_usb_purge_buffers
 #define ftdi_get_library_version mock_ftdi_get_library_version
 #define ftdi_get_error_string mock_ftdi_get_error_string
-#define ftdi_eeprom_initdefaults mock_ftdi_eeprom_initdefaults
 #define ftdi_set_eeprom_value mock_ftdi_set_eeprom_value
 #define ftdi_set_eeprom_user_data mock_ftdi_set_eeprom_user_data
 #define ftdi_erase_eeprom mock_ftdi_erase_eeprom
@@ -25,6 +24,13 @@
 #define ftdi_eeprom_get_strings mock_ftdi_eeprom_get_strings
 #define libusb_get_port_numbers mock_libusb_get_port_numbers
 #define libusb_get_bus_number mock_libusb_get_bus_number
+#include <ftdi.h>
+
+/* libftdi headers differ on const for the EEPROM strings. Redirect the call
+ * in port.c without renaming the declaration in ftdi.h. */
+static int mock_ftdi_eeprom_initdefaults(struct ftdi_context *ftdi, const char *manufacturer,
+					const char *product, const char *serial);
+#define ftdi_eeprom_initdefaults mock_ftdi_eeprom_initdefaults
 #include "../port.c"
 #include "../bcu_ftdi_eeprom.h"
 
@@ -153,7 +159,8 @@ static void reset_eeprom_port(int fail_at)
 	memset(eeprom_port.image + FTDI_EEPROM_UAREA_START, 0x0d, BCU_FTDI_EEPROM_USE_LEN);
 }
 
-int mock_ftdi_eeprom_initdefaults(struct ftdi_context *ftdi, char *manufacturer, char *product, char *serial)
+static int mock_ftdi_eeprom_initdefaults(struct ftdi_context *ftdi, const char *manufacturer,
+					const char *product, const char *serial)
 {
 	assert(!manufacturer && !product && strcmp(serial, "AB1234") == 0);
 	return eeprom_step(ftdi, INIT_DEFAULTS);
