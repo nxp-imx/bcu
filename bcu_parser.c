@@ -1131,12 +1131,11 @@ static unsigned long version_component(const char **version)
 	else
 		end = (char *)p;
 
-	/* Ignore any trailing non-numeric suffix in this component. */
-	while (*end != '\0' && *end != '.')
+	/* Dots in a prerelease or build suffix are not version components. */
+	while (*end && *end != '.' && *end != '-' && *end != '+') {
 		end++;
-	if (*end == '.')
-		end++;
-	*version = end;
+	}
+	*version = *end == '.' ? end + 1 : "";
 	return value;
 }
 

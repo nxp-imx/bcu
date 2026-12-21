@@ -957,6 +957,9 @@ static void test_version_compare(void)
 	const char *versions[][3] = {
 		{"1.1.132", "1.1.134", "-1"},
 		{"1.1.132-2-g9c58a7b", "1.1.132", "0"},
+		{"1.1.125+build.1", "1.1.125", "0"},
+		{"1.1.125-rc.2", "1.1.125+build.1", "0"},
+		{"1.1.125.1", "1.1.125", "1"},
 		{"1.2.0", "1.2", "0"},
 		{"1.2", "1.10", "-1"},
 		{"1.02", "1.2", "0"},
@@ -1198,7 +1201,7 @@ static void test_config_validation(void)
 	secondary = extract_parameter_value(saved[1].path, "rsense2");
 	file = fopen(path, "w");
 	assert(file);
-	fputs("config_version: bcu_1.2.1\n"
+	fputs("config_version: bcu_1.2.1+build.2\n"
 	      "boardname: imx8mpevk\n"
 	      "mappings: []\n"
 	      "groups:\n"
@@ -1224,7 +1227,7 @@ static void test_config_validation(void)
 	restore_rail_mappings(board->mappings, saved, 4);
 	file = fopen(path, "r");
 	assert(file && fgets(prefix, sizeof(prefix), file));
-	assert(strcmp(prefix, "config_version: bcu_1.2.1\n") == 0);
+	assert(strcmp(prefix, "config_version: bcu_1.2.1+build.2\n") == 0);
 	assert(fclose(file) == 0);
 
 	file = fopen(path, "w");
@@ -1235,6 +1238,13 @@ static void test_config_validation(void)
 	file = fopen(path, "w");
 	assert(file);
 	fputs("config_version: bcu_1.1.125\n", file);
+	assert(fclose(file) == 0);
+	assert(readConf(board->name, &options) == -3);
+	file = fopen(path, "w");
+	assert(file);
+	fputs("config_version: bcu_1.1.125+build.1\n"
+	      "boardname: val_board_11\n"
+	      "mappings: []\n", file);
 	assert(fclose(file) == 0);
 	assert(readConf(board->name, &options) == -3);
 }
