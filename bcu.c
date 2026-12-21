@@ -3321,11 +3321,13 @@ err_out:
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/socket.h>
 #endif
 
 #define PORT 65432
 #define SERVER_TIMESTAMP_SIZE 32
+#define SERVER_ACCEPT_POLL_MS 100
 #define SERVER_SEND_TIMEOUT_US 2000000ULL
 
 #ifdef _WIN32
@@ -3677,21 +3679,185 @@ static enum server_client_status server_service_client(struct server_client *cli
 	return server_send_response(client);
 }
 
+static int server_wait_listener(server_socket listener)
+{
+	int status;
+
+#ifdef _WIN32
+	fd_set reads;
+	struct timeval timeout = {0, SERVER_ACCEPT_POLL_MS * 1000};
+
+	FD_ZERO(&reads);
+	FD_SET(listener, &reads);
+	status = select(0, &reads, NULL, NULL, &timeout);
+#else
+	struct pollfd watch = {.fd = listener, .events = POLLIN};
+
+	status = poll(&watch, 1, SERVER_ACCEPT_POLL_MS);
+#endif
+	if (status < 0) {
+		int error = server_socket_error();
+
+		if (server_socket_try_again(error))
+			return 0;
+		server_report_socket_error("wait for connection", error);
+	}
+	return status;
+}
+
+static int server_accept_try_again(int error)
+{
+#ifdef _WIN32
+	return server_socket_try_again(error) || error == WSAECONNRESET || error == WSAECONNABORTED;
+#else
+	return server_socket_try_again(error) || error == ECONNABORTED;
+#endif
+}
+
+static int server_capture(server_socket listener, unsigned int port,
+			  struct options_setting *setting, struct board_info *board)
+{
+	struct sample_core core = {0};
+	struct server_client client = {.socket = SERVER_INVALID_SOCKET};
+	char logtime[SERVER_TIMESTAMP_SIZE];
+	FILE *dump = NULL;
+	int initialized = 0, ret = -1;
+
+	GV_MONITOR_TERMINATED = 0;
+#ifdef _WIN32
+	void (*previous)(int) = signal(SIGINT, handle_sigint);
+
+	if (previous == SIG_ERR) {
+		perror("server: signal");
+		return -1;
+	}
+#else
+	struct sigaction action = {0}, previous;
+
+	action.sa_handler = handle_sigint;
+	sigemptyset(&action.sa_mask);
+	if (sigaction(SIGINT, &action, &previous)) {
+		perror("server: sigaction");
+		return -1;
+	}
+#endif
+
+	printf("[%s] listening Port %u.\n", server_log_time(logtime), port);
+	while (!GV_MONITOR_TERMINATED) {
+		int sample_status;
+		enum server_client_status client_status;
+
+		if (client.socket == SERVER_INVALID_SOCKET) {
+			struct sockaddr_in address;
+			server_socklen addr_len = sizeof(address);
+			int ready = server_wait_listener(listener);
+
+			if (ready < 0)
+				goto out;
+			if (!ready || GV_MONITOR_TERMINATED)
+				continue;
+
+			client.socket = accept(listener, (struct sockaddr *)&address, &addr_len);
+			if (client.socket == SERVER_INVALID_SOCKET) {
+				int error = server_socket_error();
+
+				if (server_accept_try_again(error))
+					continue;
+				server_report_socket_error("accept", error);
+				goto out;
+			}
+			if (GV_MONITOR_TERMINATED)
+				break;
+			if (server_configure_client(client.socket)) {
+				server_close_client(&client, &core);
+				continue;
+			}
+			printf("[%s] Client connected from %s:%u\n", server_log_time(logtime),
+			       inet_ntoa(address.sin_addr), (unsigned int)ntohs(address.sin_port));
+			if (!initialized) {
+				if (sample_core_init(&core, setting, board))
+					goto out;
+				initialized = 1;
+				if (setting->dump) {
+					dump = fopen(setting->dumpname, "w");
+					if (!dump) {
+						perror(setting->dumpname);
+						goto out;
+					}
+					sample_dump_header(&core, dump);
+					if (ferror(dump)) {
+						perror(setting->dumpname);
+						goto out;
+					}
+				}
+			}
+		}
+
+		sample_status = sample_core_read(&core);
+		if (GV_MONITOR_TERMINATED)
+			break;
+		if (sample_status < 0)
+			goto out;
+		if (!sample_status && dump) {
+			sample_dump_row(&core, dump);
+			if (ferror(dump)) {
+				perror(setting->dumpname);
+				goto out;
+			}
+		}
+		client_status = server_service_client(&client, &core);
+		if (client_status == SERVER_CLIENT_FATAL) {
+			fprintf(stderr, "server: could not format response\n");
+			goto out;
+		}
+		if (client_status == SERVER_CLIENT_QUIT) {
+			printf("[%s] Client requests to exit server monitor.\n", server_log_time(logtime));
+			break;
+		}
+		if (client_status != SERVER_CLIENT_CONTINUE) {
+			printf("[%s] Client disconnected.\n", server_log_time(logtime));
+			/* Keep the time base and dump open, but make captured rows visible. */
+			if (dump && fflush(dump)) {
+				perror(setting->dumpname);
+				goto out;
+			}
+			server_close_client(&client, &core);
+		}
+	}
+
+	ret = 0;
+	if (dump) {
+		sample_dump_summary(&core, dump);
+		if (ferror(dump)) {
+			perror(setting->dumpname);
+			ret = -1;
+		}
+	}
+out:
+	server_close_client(&client, &core);
+	if (dump && fclose(dump)) {
+		perror(setting->dumpname);
+		ret = -1;
+	}
+	sample_core_free(&core);
+#ifdef _WIN32
+	signal(SIGINT, previous);
+#else
+	sigaction(SIGINT, &previous, NULL);
+#endif
+	return ret;
+}
+
 static int server_monitor(struct options_setting *setting)
 {
 	struct board_info *board = get_board(setting->board);
-	struct sample_core core = {0};
-	struct server_client client = {.socket = SERVER_INVALID_SOCKET};
 	struct sockaddr_in server_addr = {0};
 	server_socket listener = SERVER_INVALID_SOCKET;
-	char logtime[SERVER_TIMESTAMP_SIZE];
-	FILE *dump = NULL;
 	int reuse = 1, ret = -1;
 
 	setting->no_release_pins = 1;
 	if (!board)
 		return -1;
-	signal(SIGINT, handle_sigint);
 #ifdef _WIN32
 	WSADATA wsa_data;
 	int status = WSAStartup(MAKEWORD(2, 2), &wsa_data);
@@ -3726,82 +3892,9 @@ static int server_monitor(struct options_setting *setting)
 		server_report_socket_error("listen", server_socket_error());
 		goto out;
 	}
-	printf("[%s] listening Port %d on all IPs.\n", server_log_time(logtime), PORT);
-
-	while (!GV_MONITOR_TERMINATED) {
-		struct sockaddr_in address;
-		server_socklen addr_len = sizeof(address);
-
-		client.socket = accept(listener, (struct sockaddr *)&address, &addr_len);
-		if (client.socket == SERVER_INVALID_SOCKET) {
-			int error = server_socket_error();
-
-			if (!server_socket_try_again(error)) {
-				server_report_socket_error("accept", error);
-				goto out;
-			}
-			msleep(20);
-			continue;
-		}
-		if (server_configure_client(client.socket)) {
-			server_close_client(&client, &core);
-			continue;
-		}
-		printf("[%s] Client connected from %s:%u\n", server_log_time(logtime),
-		       inet_ntoa(address.sin_addr), (unsigned int)ntohs(address.sin_port));
-		if (setting->dump) {
-			dump = fopen(setting->dumpname, "w");
-			if (!dump) {
-				perror(setting->dumpname);
-				goto out;
-			}
-		}
-		if (sample_core_init(&core, setting, board))
-			goto out;
-		if (dump)
-			sample_dump_header(&core, dump);
-
-		while (!GV_MONITOR_TERMINATED) {
-			int sample_status = sample_core_read(&core);
-			enum server_client_status client_status;
-
-			if (sample_status < 0)
-				goto out;
-			if (!sample_status && dump)
-				sample_dump_row(&core, dump);
-			client_status = server_service_client(&client, &core);
-			if (client_status == SERVER_CLIENT_FATAL) {
-				fprintf(stderr, "server: could not format response\n");
-				goto out;
-			}
-			if (client_status == SERVER_CLIENT_QUIT) {
-				printf("[%s] Client requests to exit server monitor.\n", server_log_time(logtime));
-				goto stopped;
-			}
-			if (client_status != SERVER_CLIENT_CONTINUE)
-				break;
-		}
-		if (GV_MONITOR_TERMINATED)
-			break;
-		printf("[%s] Client disconnected.\n", server_log_time(logtime));
-		server_close_client(&client, &core);
-		sample_core_free(&core);
-		if (dump) {
-			fclose(dump);
-			dump = NULL;
-		}
-	}
-
-stopped:
-	ret = 0;
-	if (dump)
-		sample_dump_summary(&core, dump);
+	ret = server_capture(listener, PORT, setting, board);
 out:
-	server_close_client(&client, &core);
 	server_close_socket(listener);
-	if (dump)
-		fclose(dump);
-	sample_core_free(&core);
 #ifdef _WIN32
 	WSACleanup();
 #endif

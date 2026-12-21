@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 
 static ssize_t test_send(int fd, const void *buf, size_t len, int flags);
 
@@ -173,12 +174,143 @@ static void test_closed_peer(void)
 	assert(core.pavg_server[0] == 10 && core.pavg_server_data_size[0] == 1);
 }
 
+static int test_listen_loopback(struct sockaddr_in *address)
+{
+	socklen_t length = sizeof(*address);
+	int listener = socket(AF_INET, SOCK_STREAM, 0);
+
+	assert(listener >= 0);
+	address->sin_family = AF_INET;
+	address->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	address->sin_port = 0;
+	assert(server_set_nonblocking(listener) == 0);
+	assert(bind(listener, (struct sockaddr *)address, length) == 0);
+	assert(getsockname(listener, (struct sockaddr *)address, &length) == 0);
+	assert(listen(listener, 2) == 0);
+	return listener;
+}
+
+static int test_connect(const struct sockaddr_in *address)
+{
+	struct timeval timeout = {.tv_sec = 3};
+	int client = socket(AF_INET, SOCK_STREAM, 0);
+
+	assert(client >= 0);
+	assert(setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0);
+	assert(connect(client, (const struct sockaddr *)address, sizeof(*address)) == 0);
+	return client;
+}
+
+static void request_timestamp(int socket)
+{
+	const char request[] = "data request";
+	char reply[64];
+	size_t len = 0;
+
+	assert(send(socket, request, sizeof(request) - 1, 0) == sizeof(request) - 1);
+	while (len < sizeof(reply)) {
+		ssize_t n = recv(socket, reply + len, sizeof(reply) - len, 0);
+
+		assert(n > 0);
+		len += (size_t)n;
+		if (memchr(reply, ';', len)) {
+			assert(memchr(reply, 'T', len));
+			return;
+		}
+	}
+	assert(!"timestamp response lacks the semicolon");
+}
+
+static void expect_socket_end(int socket)
+{
+	char data;
+
+	assert(recv(socket, &data, sizeof(data), 0) == 0);
+	assert(close(socket) == 0);
+}
+
+static size_t read_dump_rows(const char *path, unsigned long *last_time)
+{
+	FILE *file = fopen(path, "r");
+	char line[64];
+	size_t count = 0;
+
+	assert(file);
+	assert(fgets(line, sizeof(line), file) && !strcmp(line, "time(ms)\n"));
+	*last_time = 0;
+	while (fgets(line, sizeof(line), file)) {
+		char *end;
+		unsigned long time_ms = strtoul(line, &end, 10);
+
+		/* A second header or a reset time base is not a sample row. */
+		assert(end != line && !strcmp(end, "\n") && time_ms >= *last_time);
+		*last_time = time_ms;
+		count++;
+	}
+	assert(!ferror(file) && fclose(file) == 0);
+	return count;
+}
+
+static void test_capture_lifecycle(int quit)
+{
+	struct sockaddr_in address = {0};
+	struct mapping no_mappings[] = {{.name = NULL}};
+	struct board_info board = {.mappings = no_mappings};
+	struct options_setting options = {
+		.dump = 1,
+		.dumpname = quit ? "server-quit.csv" : "server-sigint.csv",
+	};
+	unsigned long before_time, after_time;
+	size_t rows_before;
+	int listener, socket, status;
+	pid_t child;
+	FILE *file;
+
+	assert(getenv("HOME") && !strcmp(getenv("HOME"), "."));
+	file = fopen(options.dumpname, "wx");
+	assert(file && fclose(file) == 0);
+	listener = test_listen_loopback(&address);
+	child = fork();
+	assert(child >= 0);
+	if (!child) {
+		alarm(8);
+		status = server_capture(listener, ntohs(address.sin_port), &options, &board);
+		server_close_socket(listener);
+		_exit(status ? EXIT_FAILURE : EXIT_SUCCESS);
+	}
+	assert(close(listener) == 0);
+
+	socket = test_connect(&address);
+	request_timestamp(socket);
+	assert(shutdown(socket, SHUT_WR) == 0);
+	expect_socket_end(socket);
+	rows_before = read_dump_rows(options.dumpname, &before_time);
+	assert(rows_before > 0);
+
+	socket = test_connect(&address);
+	request_timestamp(socket);
+	if (quit) {
+		assert(send(socket, "quit", 4, 0) == 4);
+		expect_socket_end(socket);
+	} else {
+		assert(shutdown(socket, SHUT_WR) == 0);
+		expect_socket_end(socket);
+		assert(kill(child, SIGINT) == 0);
+	}
+	assert(waitpid(child, &status, 0) == child);
+	assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	assert(read_dump_rows(options.dumpname, &after_time) > rows_before);
+	assert(after_time > before_time);
+}
+
 int main(void)
 {
 	test_request_stream();
 	test_unsupported_request();
 	test_pending_response();
 	test_closed_peer();
-	puts("Server protocol tests passed.");
+	test_capture_lifecycle(1);
+	test_capture_lifecycle(0);
+	puts("Server protocol and capture lifecycle tests passed.");
 	return 0;
 }
