@@ -1814,7 +1814,7 @@ struct rail_stats {
 };
 
 struct sample_channel {
-	int group, sensor, rsense;
+	int pac_index, sensor, rsense;
 };
 
 struct sample_rail {
@@ -1828,6 +1828,12 @@ struct sample_pac {
 	struct pac193x_reg_data data;
 	uint64_t ready_at;
 	int configured;
+};
+
+struct sample_pac_route {
+	char *path;
+	size_t bus_len;
+	int addr;
 };
 
 struct sample_core {
@@ -1854,7 +1860,6 @@ struct sample_core {
 	int active_rails[MAX_NUMBER_OF_MAPPING];
 	int num_active_rails;
 	struct sample_pac pacs[MAX_NUMBER_OF_POWER];
-	int pac_by_group[MAX_NUMBER_OF_POWER];
 	int active_pacs[MAX_NUMBER_OF_POWER];
 	int num_pacs, num_active_pacs;
 	void *head;
@@ -1972,14 +1977,11 @@ static void sample_release_path(struct sample_core *core)
 	core->previous_path = NULL;
 }
 
-static int sample_add_pac(struct sample_core *core, char *path)
+static int sample_add_pac(struct sample_core *core, const struct sample_pac_route *route)
 {
-	char *leaf = strrchr(path, '/');
-	size_t len = leaf - path;
-	int addr = extract_parameter_value(leaf + 1, "addr");
-	struct sample_pac *pac = &core->pacs[core->num_pacs];
+	struct sample_pac *pac;
 
-	if (addr < 0 || addr > 0x7f) {
+	if (route->addr < 0 || route->addr > 0x7f) {
 		return -1;
 	}
 	/* Logical groups can share a chip, but identical I2C addresses on
@@ -1988,18 +1990,23 @@ static int sample_add_pac(struct sample_core *core, char *path)
 	for (int i = 0; i < core->num_pacs; i++) {
 		struct sample_pac *other = &core->pacs[i];
 
-		if (other->device->power_get_addr(other->device) == addr &&
-		    strlen(other->bus_path) == len && strncmp(other->bus_path, path, len) == 0) {
+		if (other->device->power_get_addr(other->device) == route->addr &&
+		    strlen(other->bus_path) == route->bus_len &&
+		    strncmp(other->bus_path, route->path, route->bus_len) == 0) {
 			return i;
 		}
 	}
-	pac->bus_path = malloc(len + 1);
+	if (core->num_pacs >= MAX_NUMBER_OF_POWER) {
+		return -1;
+	}
+	pac = &core->pacs[core->num_pacs];
+	pac->bus_path = malloc(route->bus_len + 1);
 	if (!pac->bus_path) {
 		return -1;
 	}
-	memcpy(pac->bus_path, path, len);
-	pac->bus_path[len] = '\0';
-	pac->device = pac1934_create(leaf + 1, NULL);
+	memcpy(pac->bus_path, route->path, route->bus_len);
+	pac->bus_path[route->bus_len] = '\0';
+	pac->device = pac1934_create(route->path + route->bus_len + 1, NULL);
 	if (!pac->device) {
 		free(pac->bus_path);
 		return -1;
@@ -2011,12 +2018,15 @@ static int sample_add_pac(struct sample_core *core, char *path)
 static int sample_build_plan(struct sample_core *core)
 {
 	struct board_info *board = core->board;
-	char *group_paths[MAX_NUMBER_OF_POWER] = {0};
-	char *fallback_paths[MAX_NUMBER_OF_POWER] = {0};
-	int last_group = -1;
+	struct {
+		struct sample_pac_route route;
+		int ambiguous;
+	} groups[MAX_NUMBER_OF_POWER] = {0};
+	int alternate_groups[MAX_NUMBER_OF_MAPPING];
 
 	for (int i = 0; board->mappings[i].name; i++) {
 		struct mapping *mapping = &board->mappings[i];
+		struct sample_pac_route route, *first;
 		char sr_name[100];
 		struct sample_rail *rail;
 		char *leaf;
@@ -2039,41 +2049,50 @@ static int sample_build_plan(struct sample_core *core)
 			printf("monitor: invalid PAC1934 group for rail %s\n", mapping->name);
 			return -1;
 		}
-		if (!fallback_paths[group - 1]) {
-			fallback_paths[group - 1] = mapping->path;
+		route.path = mapping->path;
+		route.bus_len = leaf - mapping->path;
+		route.addr = extract_parameter_value(leaf + 1, "addr");
+		/* Explicit group2 references may target hidden rails. A group can
+		 * name several channels on one PAC, but cannot resolve to two PACs.
+		 */
+		first = &groups[group - 1].route;
+		if (!first->path) {
+			*first = route;
+		} else if (first->addr != route.addr || first->bus_len != route.bus_len ||
+			   strncmp(first->path, route.path, route.bus_len) != 0) {
+			groups[group - 1].ambiguous = 1;
 		}
 		if (!mapping->initinfo) {
 			continue;
-		}
-		/* Keep the existing representative when a board lists a group in
-		 * multiple runs: the first enabled rail in its last run wins.
-		 */
-		if (group != last_group) {
-			group_paths[group - 1] = mapping->path;
-			last_group = group;
 		}
 		rail = &core->rails[i];
 		sensor = extract_parameter_value(leaf + 1, "sensor");
 		group2 = extract_parameter_value(leaf + 1, "group2");
 		sensor2 = extract_parameter_value(leaf + 1, "sensor2");
-		if (group2 == -1) {
-			group2 = group;
-		}
 		if (sensor2 == -1) {
 			sensor2 = sensor;
 		}
 		if (sensor < 1 || sensor > MAX_PAC193X_CHANNELS ||
-		    sensor2 < 1 || sensor2 > MAX_PAC193X_CHANNELS ||
-		    group2 < 1 || group2 > MAX_NUMBER_OF_POWER) {
+		    sensor2 < 1 || sensor2 > MAX_PAC193X_CHANNELS) {
 			printf("monitor: invalid PAC1934 channel for rail %s\n", mapping->name);
 			return -1;
 		}
-		rail->sense[0].group = group - 1;
+		if ((group2 != -1 || strstr(leaf, "{group2=") || strstr(leaf, ";group2=")) &&
+		    (group2 < 1 || group2 > MAX_NUMBER_OF_POWER)) {
+			printf("monitor: invalid alternate PAC1934 group for rail %s\n", mapping->name);
+			return -1;
+		}
+		rail->sense[0].pac_index = sample_add_pac(core, &route);
+		if (rail->sense[0].pac_index < 0) {
+			printf("monitor: failed to prepare PAC1934 for rail %s\n", mapping->name);
+			return -1;
+		}
 		rail->sense[0].sensor = sensor - 1;
 		rail->sense[0].rsense = extract_parameter_value(leaf + 1, "rsense1");
-		rail->sense[1].group = group2 - 1;
+		rail->sense[1].pac_index = rail->sense[0].pac_index;
 		rail->sense[1].sensor = sensor2 - 1;
 		rail->sense[1].rsense = extract_parameter_value(leaf + 1, "rsense2");
+		alternate_groups[i] = group2;
 		snprintf(sr_name, sizeof(sr_name), "SR_%s", mapping->name);
 		rail->sr_gpio[0] = get_item_location(sr_name, board);
 		snprintf(sr_name, sizeof(sr_name), "SRD_%s", mapping->name);
@@ -2081,24 +2100,24 @@ static int sample_build_plan(struct sample_core *core)
 		core->active_rails[core->num_active_rails++] = i;
 	}
 	for (int i = 0; i < core->num_active_rails; i++) {
-		struct sample_rail *rail = &core->rails[core->active_rails[i]];
-		int group = rail->sense[1].group;
+		int rail_index = core->active_rails[i];
+		int group = alternate_groups[rail_index];
+		struct sample_channel *alternate = &core->rails[rail_index].sense[1];
+		const char *name = board->mappings[rail_index].name;
+		const struct sample_pac_route *route;
 
-		/* An enabled rail's alternate channel may be on a different PAC
-		 * whose primary rails are all hidden (show_id=0).
-		 */
-		if (rail->sr_gpio[0] >= 0 && !group_paths[group]) {
-			group_paths[group] = fallback_paths[group];
+		if (group == -1) {
+			continue;
 		}
-	}
-	for (int i = 0; i < MAX_NUMBER_OF_POWER; i++) {
-		core->pac_by_group[i] = -1;
-		if (group_paths[i]) {
-			core->pac_by_group[i] = sample_add_pac(core, group_paths[i]);
-			if (core->pac_by_group[i] < 0) {
-				printf("monitor: failed to prepare PAC1934 group %d\n", i + 1);
-				return -1;
-			}
+		if (groups[group - 1].ambiguous) {
+			printf("monitor: ambiguous alternate PAC1934 group %d for rail %s\n", group, name);
+			return -1;
+		}
+		route = &groups[group - 1].route;
+		if (!route->path || (alternate->pac_index = sample_add_pac(core, route)) < 0) {
+			printf("monitor: failed to prepare alternate PAC1934 group %d for rail %s\n",
+			       group, name);
+			return -1;
 		}
 	}
 	return 0;
@@ -2144,7 +2163,7 @@ static int sample_sync_ranges(struct sample_core *core, int initial)
 		int range = core->sr_level[i] == 0;
 		const struct sample_channel *sense = &rail->sense[range];
 		int other_rsense = rail->sense[!range].rsense;
-		int pac_index = core->pac_by_group[sense->group];
+		int pac_index = sense->pac_index;
 
 		if (sense->rsense <= 0 || pac_index < 0) {
 			printf("monitor: invalid sense resistor or missing PAC1934 for rail %s\n",
@@ -2327,7 +2346,7 @@ static int sample_core_read(struct sample_core *core)
 		int range = core->sr_level[i] == 0;
 		const struct sample_rail *rail = &core->rails[i];
 		const struct sample_channel *sense = &rail->sense[range];
-		const struct pac193x_reg_data *data = &core->pacs[core->pac_by_group[sense->group]].data;
+		const struct pac193x_reg_data *data = &core->pacs[sense->pac_index].data;
 		double vsense = data->vsense[sense->sensor];
 		double voltage = data->vbus[sense->sensor] - vsense / 1000000;
 		double current = vsense / sense->rsense;

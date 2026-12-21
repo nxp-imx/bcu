@@ -39,7 +39,7 @@ static const char *mock_path;
 
 struct mock_sample_bus {
 	struct i2c_device device;
-	uint64_t last_refresh;
+	uint64_t last_refresh[2]; /* 0x10 and 0x11 on this bus */
 	int route;
 };
 
@@ -47,13 +47,14 @@ static int mock_sample_transfer(void *bus, int addr, const unsigned char *tx,
 				int tx_len, unsigned char *rx, int rx_len)
 {
 	struct mock_sample_bus *mock = bus;
+	int device = addr - 0x10;
 
-	assert(addr == 0x10);
-	assert(mock_clock >= mock->last_refresh + PAC1934_REFRESH_DELAY_US);
+	assert(device == 0 || (device == 1 && mock->route == 0));
+	assert(mock_clock >= mock->last_refresh[device] + PAC1934_REFRESH_DELAY_US);
 	mock_clock += mock_io_us;
 	if (rx_len) {
 		assert(tx_len == 1 && tx[0] == PAC1934_REG_VBUS1_AVG_ADDR && rx_len == 16);
-		assert(mock->last_refresh && mock_refreshes > mock_reads);
+		assert(mock->last_refresh[device] && mock_refreshes > mock_reads);
 		if (mock_read_fail) {
 			mock_read_fail--;
 			return -1;
@@ -61,12 +62,12 @@ static int mock_sample_transfer(void *bus, int addr, const unsigned char *tx,
 		memset(rx, 0, rx_len);
 		for (int i = 0; i < MAX_PAC193X_CHANNELS; i++) {
 			rx[2 * i] = 8 * (i + 1);
-			rx[8 + 2 * i] = (mock->route + 1) * 16 * (i + 1);
+			rx[8 + 2 * i] = (mock->route + 1 + 2 * device) * 16 * (i + 1);
 		}
 		mock_reads++;
 	} else if (tx_len == 1) {
 		assert(tx[0] == 0);
-		mock->last_refresh = mock_clock;
+		mock->last_refresh[device] = mock_clock;
 		mock_refreshes++;
 	} else {
 		assert(tx_len == 2 &&
@@ -602,15 +603,57 @@ static void test_sample_plan_on_all_boards(void)
 			assert(i < MAX_NUMBER_OF_MAPPING);
 			saved[i] = board->mappings[i].initinfo;
 			if (board->mappings[i].type == power) {
-				board->mappings[i].initinfo = ++rails;
+				/* Match the show_id written in the default configuration. */
+				board->mappings[i].initinfo = i + 1;
+				rails++;
 			}
 		}
 		assert(sample_build_plan(&core) == 0);
 		assert(core.num_active_rails == rails);
 		assert(!rails || core.num_pacs > 0);
+		/* Includes the groups with different addresses on imx8mpddr4 and imx91qsb. */
+		for (int r = 0; r < core.num_active_rails; r++) {
+			int index = core.active_rails[r];
+			struct sample_channel *primary = &core.rails[index].sense[0];
+			char *path = board->mappings[index].path;
+			char *leaf = strrchr(path, '/');
+			struct sample_pac *pac;
+
+			assert(leaf && primary->pac_index >= 0 && primary->pac_index < core.num_pacs);
+			pac = &core.pacs[primary->pac_index];
+			assert(strlen(pac->bus_path) == (size_t)(leaf - path));
+			assert(strncmp(pac->bus_path, path, leaf - path) == 0);
+			assert(pac->device->power_get_addr(pac->device) == extract_parameter_value(leaf + 1, "addr"));
+			assert(primary->sensor == extract_parameter_value(leaf + 1, "sensor") - 1);
+		}
 		while (i-- > 0) {
 			board->mappings[i].initinfo = saved[i];
 		}
+		sample_core_free(&core);
+	}
+}
+
+static void test_sample_alternate_group_validation(void)
+{
+	char rail_path[128];
+	struct mapping mappings[] = {
+		{"rail", power, rail_path, 1},
+		{"hidden1", power, "/mock-bus0/pac1934{group=7;sensor=1;addr=0x10;rsense1=20}", 0},
+		{"hidden2", power, "/mock-bus1/pac1934{group=7;sensor=1;addr=0x10;rsense1=20}", 0},
+		{NULL, 0, NULL, 0},
+	};
+	struct board_info board = {.mappings = mappings};
+	struct options_setting setting = {0};
+	/* Ambiguous route, absent group, and invalid explicit values. */
+	const char *const groups[] = {"7", "8", "-1", ""};
+
+	for (size_t i = 0; i < sizeof(groups) / sizeof(groups[0]); i++) {
+		struct sample_core core = {.setting = &setting, .board = &board};
+
+		snprintf(rail_path, sizeof(rail_path),
+			 "/mock-bus0/pac1934{group=1;sensor=1;addr=0x11;rsense1=10;group2=%s;rsense2=20}",
+			 groups[i]);
+		assert(sample_build_plan(&core) < 0);
 		sample_core_free(&core);
 	}
 }
@@ -620,11 +663,12 @@ static void test_sample_capture(void)
 	struct mapping mappings[] = {
 		{"rail", power, "/mock-bus0/pac1934{group=1;sensor=1;addr=0x11;rsense1=10;group2=7;sensor2=2;rsense2=100}", 1},
 		{"alias", power, "/mock-bus0/pac1934{group=3;sensor=1;addr=0x10;rsense1=20;rsense2=40}", 2},
-		{"repeated_group", power, "/mock-bus0/pac1934{group=1;sensor=2;addr=0x10;rsense1=30;rsense2=0}", 3},
+		{"repeated_group", power, "/mock-bus0/pac1934{group=1;sensor=2;addr=0x10;rsense1=30;sensor2=4;rsense2=50}", 3},
 		{"hidden_alt", power, "/mock-bus1/pac1934{group=7;sensor=1;addr=0x10;rsense1=20;rsense2=0}", 0},
+		{"hidden_same_pac", power, "/mock-bus1/pac1934{group=7;sensor=3;addr=0x10;rsense1=20;rsense2=0}", 0},
 		{"SR_rail", gpio, "/mock-sr", 0},
 		{"SRD_rail", gpio, "/mock-srd", 0},
-		{"SR_alias", gpio, "/mock-sr", 0},
+		{"SR_repeated_group", gpio, "/mock-sr", 0},
 		{"temp", temperature, "/mock-temp", 0},
 		{NULL, 0, NULL, 0},
 	};
@@ -638,30 +682,34 @@ static void test_sample_capture(void)
 	mock_io_us = 100;
 	mock_sr_level = mock_srd_level = 1;
 	assert(sample_core_init(&core, &setting, &board) == 0);
-	assert(core.num_pacs == 2 && core.num_active_pacs == 1);
-	assert(core.pac_by_group[0] == core.pac_by_group[2]);
-	assert(core.pac_by_group[0] != core.pac_by_group[6]);
-	assert(mock_refreshes == 1);
+	assert(core.num_pacs == 3 && core.num_active_pacs == 2);
+	int shared = core.rails[1].sense[0].pac_index;
+	assert(core.rails[2].sense[0].pac_index == shared);
+	assert(core.rails[0].sense[0].pac_index != shared);
+	assert(core.rails[0].sense[1].pac_index != shared);
+	assert(core.rails[2].sense[1].pac_index == shared);
+	assert(mock_refreshes == 2);
 	assert(sample_core_read(&core) == 0);
-	assert(mock_reads == 1 && mock_temp_reads == 1 && core.degrees == 24.5f);
-	assert(close_enough(core.cnow_fwrite[0], 625.0));
+	assert(mock_reads == 2 && mock_temp_reads == 1 && core.degrees == 24.5f);
+	assert(close_enough(core.cnow_fwrite[0], 1875.0));
 	assert(close_enough(core.cnow_fwrite[1], 312.5));
 	assert(close_enough(core.cnow_fwrite[2], 12500.0 / 30));
 
-	/* Revisit the bus after reading temp, then run all three rails from one read. */
+	/* Revisit the bus after reading temp, then read both chips once. */
 	mock_path_changes = 0;
 	assert(sample_core_read(&core) == 0);
-	assert(mock_path_changes == 2 && mock_reads == 2);
+	assert(mock_path_changes == 2 && mock_reads == 4);
 
-	/* Switching a shared shunt refreshes both rail selections and enables
-	 * the alternate sensor, even though its primary display row is hidden.
+	/* A shared shunt changes both rails: one uses a hidden PAC via group2,
+	 * while the one without group2 stays on its own PAC despite the group collision.
 	 */
 	assert(sample_toggle_range(&core, 0) == 0);
 	assert(sample_core_read(&core) == 0);
-	assert(core.num_active_pacs == 2 && mock_reads == 4 && mock_gpio_reads == 8);
+	assert(core.num_active_pacs == 2 && mock_reads == 6 && mock_gpio_reads == 8);
 	assert(close_enough(core.cnow_fwrite[0], 250.0));
-	assert(close_enough(core.cnow_fwrite[1], 156.25));
-	assert(core.stats[3].data_size == 0);
+	assert(close_enough(core.cnow_fwrite[1], 312.5));
+	assert(close_enough(core.cnow_fwrite[2], 500.0));
+	assert(core.stats[3].data_size == 0 && core.stats[4].data_size == 0);
 
 	/* Slow enough I/O hides the refresh delay; no fixed per-frame sleep. */
 	mock_sleep = 0;
@@ -696,6 +744,7 @@ int main(void)
 	test_rail_range();
 	test_rail_stats();
 	test_sample_plan_on_all_boards();
+	test_sample_alternate_group_validation();
 	test_sample_capture();
 	test_i2c_transactions();
 	test_port_open();
