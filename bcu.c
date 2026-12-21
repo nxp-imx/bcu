@@ -168,7 +168,7 @@ static void print_help(char* cmd)
 		printf("	%s%-60s%s%s\n", g_vt_default, "              [-cfg_addr=]", g_vt_green, "set start address to write from in RCON EEPROM (if target supports it)");
 		printf("	%s%-60s%s%s\n", g_vt_default, "get_boot_mode [-board=/-auto] [-id=]", g_vt_green, "read the boot mode set by BCU before");
 		printf("\n");
-		printf("	%s%-60s%s%s\n", g_vt_default, "lsftdi", g_vt_green, "list all boards connected by ftdi device");
+		printf("	%s%-60s%s%s\n", g_vt_default, "lsftdi [-auto]", g_vt_green, "list FTDI devices; -auto tries to identify boards");
 		printf("	%s%-60s%s%s\n", g_vt_default, "lsboard", g_vt_green, "list all supported board models");
 		printf("	%s%-60s%s%s\n", g_vt_default, "lsbootmode [-board=/-auto]", g_vt_green, "show a list of available BOOTMODE_NAME of a board");
 		printf("	%s%-60s%s%s\n", g_vt_default, "lsgpio     [-board=/-auto]", g_vt_green, "show a list of available GPIO_NAME of a board");
@@ -1593,6 +1593,8 @@ static int eeprom(struct options_setting *setting)
 		status = eeprom_operation(setting, board, dev);
 		free_device_linkedlist_backward(&dev->device);
 		if (status) {
+			if (status == BCU_EEPROM_INVALID)
+				fprintf(stderr, "Invalid EEPROM contents; use -w to write the default values.\n");
 			fprintf(stderr, "EEPROM operation on %s failed: %d\n", m->name, status);
 			return status;
 		}
@@ -4031,26 +4033,33 @@ unclear:
 static int lsftdi(struct options_setting *setting)
 {
 	char ids[MAX_NUMBER_OF_USB_DEVICES][MAX_LOCATION_ID_LENGTH];
-	int count = 0, status = 0;
+	int count = 0;
 
 	setting->no_release_pins = 1;
 	if (!setting->auto_find_board)
 		return ft_list_devices(ids, &count, LIST_DEVICE_MODE_PRINT);
-	if (ft_list_devices(ids, &count, LIST_DEVICE_MODE_OUTPUT) || !count)
+	if (ft_list_devices(ids, &count, LIST_DEVICE_MODE_OUTPUT) ||
+	    count < 0 || count > MAX_NUMBER_OF_USB_DEVICES) {
+		fprintf(stderr, "Could not enumerate FTDI devices.\n");
 		return -1;
+	}
+	if (!count)
+		printf("No FTDI devices found.\n");
 
+	/* Listing only requires enumeration; EEPROM identification is best effort. */
 	for (int i = 0; i < count; i++) {
 		struct options_setting probe = {0};
+		int status;
 
 		strcpy(GV_LOCATION_ID, ids[i]);
-		if (find_board_by_eeprom(&probe)) {
-			fprintf(stderr, "Could not identify the board at %s\n", ids[i]);
-			status = -1;
-		} else {
+		status = find_board_by_eeprom(&probe);
+		if (!status)
 			printf("Auto recognized the board %s on location_id=%s\n", probe.board, ids[i]);
-		}
+		else
+			printf("Unidentified FTDI device on location_id=%s (%s)\n", ids[i],
+			       status == -1 ? "no matching EEPROM identity" : "EEPROM probe failed");
 	}
-	return status;
+	return 0;
 }
 
 static int enable_vt_mode()

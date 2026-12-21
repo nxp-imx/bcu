@@ -46,10 +46,17 @@ ________________________________________________________________________________
 
 ## Selecting a board
 
-When multiple FTDI boards are connected, use `bcu lsftdi` to find the
-location ID. Specify `-board=BOARD_MODEL -id=LOCATION_ID`, or use
-`-auto -board=BOARD_MODEL` if exactly one device can be identified as
-that model. BCU does not fall back to another device if selection fails.
+Use `bcu lsftdi` to find FTDI location IDs without probing for a board model.
+`bcu lsftdi -auto` also tries to identify boards from EEPROM. Devices with
+no matching identity or a failed EEPROM probe are still listed by location
+ID, without guessing their model. A successful FTDI enumeration returns
+success even if no device is found or identified.
+
+For a known board without an identity EEPROM (such as `imx8mpevk`), specify
+`-board=BOARD_MODEL -id=LOCATION_ID` when running a board command. You can
+also use `-auto -board=BOARD_MODEL` if exactly one connected device can be
+identified as that model. BCU does not fall back to another device if
+selection fails.
 
 # **Board support**
 

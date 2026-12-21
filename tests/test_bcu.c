@@ -209,6 +209,10 @@ void test_ft4232h_i2c_remove_all(int enable_handler)
 int test_ft_list_devices(char ids[][MAX_LOCATION_ID_LENGTH], int *count, int mode)
 {
 	assert(mode == LIST_DEVICE_MODE_OUTPUT);
+	if (mock_id_count < 0) {
+		*count = 0;
+		return -1;
+	}
 	*count = mock_id_count;
 	for (int i = 0; i < *count; i++)
 		strcpy(ids[i], mock_ids[i]);
@@ -396,6 +400,56 @@ static void test_auto_board_at24_probe(void)
 	mock_id_matches[0] = I2C_NACK;
 	assert(select_auto_board(&setting, NO_ID) < 0 && !GV_LOCATION_ID[0]);
 	mock_id_count = 0;
+}
+
+static void test_lsftdi_auto(void)
+{
+	struct options_setting setting = {.auto_find_board = 1};
+	char *argv[] = {"bcu", "lsftdi", "-auto", NULL};
+	const struct {
+		int count, first, second, result;
+		const char *output;
+	} cases[] = {
+		{2, BCU_EEPROM_INVALID, 1, EXIT_SUCCESS,
+		 "Unidentified FTDI device on location_id=1-2.1 (no matching EEPROM identity)\n"
+		 "Auto recognized the board imx943evk19b1 on location_id=1-2.2\n"
+		 "done\n"},
+		{2, AT24_EEPROM_ADDRESS_NACK, BCU_EEPROM_MODEL_MISMATCH, EXIT_SUCCESS,
+		 "Unidentified FTDI device on location_id=1-2.1 (no matching EEPROM identity)\n"
+		 "Unidentified FTDI device on location_id=1-2.2 (no matching EEPROM identity)\n"
+		 "done\n"},
+		{2, -1, 1, EXIT_SUCCESS,
+		 "Unidentified FTDI device on location_id=1-2.1 (EEPROM probe failed)\n"
+		 "Auto recognized the board imx943evk19b1 on location_id=1-2.2\n"
+		 "done\n"},
+		{0, 0, 0, EXIT_SUCCESS, "No FTDI devices found.\ndone\n"},
+		{-1, 0, 0, EXIT_FAILURE, ""},
+	};
+	int saved_stdout = dup(STDOUT_FILENO);
+
+	assert(saved_stdout >= 0 && fflush(stdout) == 0);
+	mock_id_identity = get_board("imx943evk19b1")->eeprom_data;
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		FILE *output = tmpfile();
+		char text[512];
+		size_t len;
+
+		assert(output && dup2(fileno(output), STDOUT_FILENO) == STDOUT_FILENO);
+		mock_id_count = cases[i].count;
+		mock_id_matches[0] = cases[i].first;
+		mock_id_matches[1] = cases[i].second;
+		assert(run_command("lsftdi", &setting, 3, argv) == cases[i].result);
+		assert(!setting.board[0] && fflush(stdout) == 0);
+		assert(dup2(saved_stdout, STDOUT_FILENO) == STDOUT_FILENO);
+		rewind(output);
+		len = fread(text, 1, sizeof(text) - 1, output);
+		text[len] = '\0';
+		assert(feof(output) && !strcmp(text, cases[i].output));
+		assert(fclose(output) == 0);
+	}
+	assert(close(saved_stdout) == 0);
+	mock_id_count = 0;
+	GV_LOCATION_ID[0] = '\0';
 }
 
 static void test_parameter_strings(void)
@@ -1632,6 +1686,7 @@ int main(void)
 	test_board_identity_validation();
 	test_auto_board_selection();
 	test_auto_board_at24_probe();
+	test_lsftdi_auto();
 	test_parameter_strings();
 	test_chip_specification_lookup();
 	test_custom_boot_config();

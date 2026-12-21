@@ -122,10 +122,8 @@ static int read_user_area(struct eeprom_device *eeprom, struct ftdi_eeprom_user_
 				     BCU_FTDI_EEPROM_USE_LEN, ftdi_sn);
 	if (status)
 		return status;
-	if (data->config_flag == 0x0 || data->config_flag == 0x3) {
-		fprintf(stderr, "Invalid EEPROM context, use -w option to write the default values.\n");
+	if (data->config_flag == 0x0 || data->config_flag == 0x3)
 		return BCU_EEPROM_INVALID;
-	}
 	data_minus_1(data);
 	return 0;
 }
