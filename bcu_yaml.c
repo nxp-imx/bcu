@@ -278,6 +278,31 @@ int replace_str(char* path, char* source, char* dest)
 	return 0;
 }
 
+static int find_val_board_11_rail(struct board_info *board, char *key,
+				 unsigned int occurrences[4])
+{
+	char name[MAX_MAPPING_NAME_LENGTH];
+
+	/* Old configs repeated J1_Rail through J4_Rail in PAC address order.
+	 * The first occurrence keeps its name, also preserving group references.
+	 */
+	if (key[0] == 'J' && key[1] >= '1' && key[1] <= '4' &&
+	    strcmp(key + 2, "_Rail") == 0) {
+		unsigned int alias = key[1] - '1';
+		unsigned int occurrence = occurrences[alias]++;
+
+		if (occurrence >= 4) {
+			return -1;
+		}
+		if (occurrence) {
+			snprintf(name, sizeof(name), "J%u_Rail_%02x", alias + 1,
+				 0x10 + alias + 4 * occurrence);
+			key = name;
+		}
+	}
+	return get_item_location(key, board);
+}
+
 int readConf(char* boardname, struct options_setting* setting)
 {
 	char yamfile[128] = {0};
@@ -309,6 +334,8 @@ int readConf(char* boardname, struct options_setting* setting)
 	int now_status = -1;
 	struct board_info* now_board = NULL;
 	char now_rail[MAX_MAPPING_NAME_LENGTH];
+	unsigned int val_board_11_occurrences[4] = {0};
+	unsigned char val_board_11_seen[MAX_NUMBER_OF_MAPPING] = {0};
 	int group_id = 0;
 	char rs1[10], rs2[10];
 	char version[30] = "";
@@ -374,7 +401,21 @@ int readConf(char* boardname, struct options_setting* setting)
 					else
 					{
 						now_status = STATUS_CHANGE_RAIL;
-						// printf("railname: %s\n", tk);
+						if (now_board && strcmp(now_board->name, "val_board_11") == 0) {
+							int item = find_val_board_11_rail(now_board, tk, val_board_11_occurrences);
+
+							if (item < 0 || item >= MAX_NUMBER_OF_MAPPING ||
+							    now_board->mappings[item].type != power || val_board_11_seen[item]) {
+								fprintf(stderr, "%s: invalid or duplicate %s power rail: %s\n",
+									yamfile, now_board->name, tk);
+								yaml_token_delete(&token);
+								yaml_parser_delete(&parser);
+								fclose(fh);
+								return -2;
+							}
+							val_board_11_seen[item] = 1;
+							tk = now_board->mappings[item].name;
+						}
 						strcpy(now_rail, tk);
 					}
 				}

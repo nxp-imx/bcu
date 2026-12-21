@@ -46,7 +46,8 @@ def main():
         command += shlex.split(os.environ.get("LDFLAGS", ""))
         command += [*shlex.split(libs), "-lm", "-o", str(binary)]
         subprocess.run(command, check=True)
-        subprocess.run([str(binary)], check=True)
+        # Config round trips must never open the user's BCU configuration.
+        subprocess.run([str(binary)], cwd=build, env={**os.environ, "HOME": "."}, check=True)
 
 
 if __name__ == "__main__":

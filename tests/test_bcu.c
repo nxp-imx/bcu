@@ -472,6 +472,9 @@ static void test_board_table(void)
 			assert(mapping->name[0] != '\0');
 			assert(mapping->path != NULL && mapping->path[0] != '\0');
 			assert(mapping->type >= power && mapping->type < invalid_mapping);
+			if (mapping->type == power) {
+				assert(get_item_location(mapping->name, board) == j);
+			}
 		}
 		for (int k = 0; k < i; k++)
 			assert(strcmp(board->name, board_list[k].name) != 0);
@@ -498,6 +501,96 @@ static void test_board_table(void)
 	assert(get_path(path, "missing_gpio", board) == -1);
 	assert(get_boot_mode_offset(0x38) == 3);
 	assert(get_boot_mode_offset(0x80) == 7);
+}
+
+static FILE *start_val_board_11_config(char *path)
+{
+	FILE *file = fopen(path, "w");
+
+	assert(file != NULL);
+	fputs("config_version: " GIT_VERSION "\nboardname: val_board_11\nmappings:\n", file);
+	return file;
+}
+
+static void restore_rail_mappings(struct mapping *mappings,
+				  const struct mapping *saved, size_t count)
+{
+	for (size_t i = 0; i < count; i++) {
+		if (mappings[i].path != saved[i].path) {
+			free(mappings[i].path);
+		}
+		mappings[i] = saved[i];
+	}
+}
+
+static void test_val_board_11_config(void)
+{
+	enum { RAIL_COUNT = 16 };
+	struct board_info *board = get_board("val_board_11");
+	struct options_setting options = {0};
+	struct mapping saved[RAIL_COUNT];
+	struct board_power_group *saved_groups;
+	struct group group;
+	char path[128] = {0};
+	FILE *file;
+
+	assert(board != NULL);
+	assert(getenv("HOME") && strcmp(getenv("HOME"), ".") == 0);
+	get_yaml_file_path(path);
+	/* Don't overwrite any existing config if invoked outside the runner. */
+	file = fopen(path, "wx");
+	assert(file != NULL);
+	assert(fclose(file) == 0);
+	memcpy(saved, board->mappings, sizeof(saved));
+	saved_groups = board->power_groups;
+
+	writeConf();
+	assert(readConf(board->name, &options) == 0);
+	for (int i = 0; i < RAIL_COUNT; i++) {
+		assert(board->mappings[i].type == power);
+		assert(strlen(board->mappings[i].name) <= 80 - DISPLAY_WIDTH_MODE_1);
+		assert(board->mappings[i].initinfo == i + 1);
+		assert(extract_parameter_value(board->mappings[i].path, "addr") == 0x10 + i);
+	}
+	restore_rail_mappings(board->mappings, saved, RAIL_COUNT);
+	board->power_groups = saved_groups;
+
+	/* Reproduce the old writer's repeated keys, with distinct user settings. */
+	file = start_val_board_11_config(path);
+	for (int i = 0; i < RAIL_COUNT; i++) {
+		fprintf(file, "    - J%d_Rail: { rsense1: %d, rsense2: 0, show_id: %d }\n",
+			i % 4 + 1, 100 + i, RAIL_COUNT - i);
+	}
+	fputs("groups:\n    - first_rails: \"J1_Rail,J4_Rail\"\n", file);
+	assert(fclose(file) == 0);
+	assert(readConf(board->name, &options) == 0);
+	for (int i = 0; i < RAIL_COUNT; i++) {
+		assert(board->mappings[i].initinfo == RAIL_COUNT - i);
+		assert(extract_parameter_value(board->mappings[i].path, "rsense1") == 100 + i);
+	}
+	assert(parse_groups(&group, board) == 1);
+	assert(group.num_of_members == 2 && group.member_index[0] == 0 && group.member_index[1] == 3);
+	free(board->power_groups[0].group_name);
+	free(board->power_groups[0].group_string);
+	free(board->power_groups);
+	board->power_groups = saved_groups;
+	restore_rail_mappings(board->mappings, saved, RAIL_COUNT);
+
+	file = start_val_board_11_config(path);
+	fputs("    - J1_Rail: { show_id: 1 }\n"
+	      "    - J1_Rail_14: { show_id: 2 }\n", file);
+	assert(fclose(file) == 0);
+	assert(readConf(board->name, &options) == 0);
+	assert(board->mappings[0].initinfo == 1 && board->mappings[4].initinfo == 2);
+	restore_rail_mappings(board->mappings, saved, RAIL_COUNT);
+
+	file = start_val_board_11_config(path);
+	fputs("    - J1_Rail: { show_id: 1 }\n"
+	      "    - J1_Rail_14: { show_id: 2 }\n"
+	      "    - J1_Rail: { show_id: 3 }\n", file);
+	assert(fclose(file) == 0);
+	assert(readConf(board->name, &options) == -2);
+	restore_rail_mappings(board->mappings, saved, RAIL_COUNT);
 }
 
 static int close_enough(double a, double b)
@@ -741,6 +834,7 @@ int main(void)
 	test_group_member_mapping_index();
 	test_version_compare();
 	test_board_table();
+	test_val_board_11_config();
 	test_rail_range();
 	test_rail_stats();
 	test_sample_plan_on_all_boards();

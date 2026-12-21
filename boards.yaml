@@ -1426,18 +1426,19 @@ mappings:
     - {name: "J2_Rail", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=2;sensor=1;addr=0x11;rsense1=20;rsense2=0}", initinfo: 0x00}
     - {name: "J3_Rail", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=3;sensor=1;addr=0x12;rsense1=20;rsense2=0}", initinfo: 0x00}
     - {name: "J4_Rail", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=4;sensor=1;addr=0x13;rsense1=20;rsense2=0}", initinfo: 0x00}
-    - {name: "J1_Rail", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=5;sensor=1;addr=0x14;rsense1=20;rsense2=0}", initinfo: 0x00}
-    - {name: "J2_Rail", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=6;sensor=1;addr=0x15;rsense1=20;rsense2=0}", initinfo: 0x00}
-    - {name: "J3_Rail", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=7;sensor=1;addr=0x16;rsense1=20;rsense2=0}", initinfo: 0x00}
-    - {name: "J4_Rail", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=8;sensor=1;addr=0x17;rsense1=20;rsense2=0}", initinfo: 0x00}
-    - {name: "J1_Rail", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=9;sensor=1;addr=0x18;rsense1=20;rsense2=0}", initinfo: 0x00}
-    - {name: "J2_Rail", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=10;sensor=1;addr=0x19;rsense1=20;rsense2=0}", initinfo: 0x00}
-    - {name: "J3_Rail", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=11;sensor=1;addr=0x1a;rsense1=20;rsense2=0}", initinfo: 0x00}
-    - {name: "J4_Rail", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=12;sensor=1;addr=0x1b;rsense1=20;rsense2=0}", initinfo: 0x00}
-    - {name: "J1_Rail", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=13;sensor=1;addr=0x1c;rsense1=20;rsense2=0}", initinfo: 0x00}
-    - {name: "J2_Rail", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=14;sensor=1;addr=0x1d;rsense1=20;rsense2=0}", initinfo: 0x00}
-    - {name: "J3_Rail", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=15;sensor=1;addr=0x1e;rsense1=20;rsense2=0}", initinfo: 0x00}
-    - {name: "J4_Rail", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=16;sensor=1;addr=0x1f;rsense1=20;rsense2=0}", initinfo: 0x00}
+    # Use the hexadecimal PAC address to distinguish the other repeated labels.
+    - {name: "J1_Rail_14", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=5;sensor=1;addr=0x14;rsense1=20;rsense2=0}", initinfo: 0x00}
+    - {name: "J2_Rail_15", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=6;sensor=1;addr=0x15;rsense1=20;rsense2=0}", initinfo: 0x00}
+    - {name: "J3_Rail_16", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=7;sensor=1;addr=0x16;rsense1=20;rsense2=0}", initinfo: 0x00}
+    - {name: "J4_Rail_17", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=8;sensor=1;addr=0x17;rsense1=20;rsense2=0}", initinfo: 0x00}
+    - {name: "J1_Rail_18", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=9;sensor=1;addr=0x18;rsense1=20;rsense2=0}", initinfo: 0x00}
+    - {name: "J2_Rail_19", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=10;sensor=1;addr=0x19;rsense1=20;rsense2=0}", initinfo: 0x00}
+    - {name: "J3_Rail_1a", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=11;sensor=1;addr=0x1a;rsense1=20;rsense2=0}", initinfo: 0x00}
+    - {name: "J4_Rail_1b", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=12;sensor=1;addr=0x1b;rsense1=20;rsense2=0}", initinfo: 0x00}
+    - {name: "J1_Rail_1c", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=13;sensor=1;addr=0x1c;rsense1=20;rsense2=0}", initinfo: 0x00}
+    - {name: "J2_Rail_1d", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=14;sensor=1;addr=0x1d;rsense1=20;rsense2=0}", initinfo: 0x00}
+    - {name: "J3_Rail_1e", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=15;sensor=1;addr=0x1e;rsense1=20;rsense2=0}", initinfo: 0x00}
+    - {name: "J4_Rail_1f", type: power, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pac1934{group=16;sensor=1;addr=0x1f;rsense1=20;rsense2=0}", initinfo: 0x00}
     - {name: "J1", type: gpio, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pcal6524h{addr=0x22;port=1;pin_bitmask=0x02;opendrain=1;}", initinfo: 0x11}
     - {name: "J2", type: gpio, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pcal6524h{addr=0x22;port=1;pin_bitmask=0x08;opendrain=1;}", initinfo: 0x21}
     - {name: "J3", type: gpio, path: "/ft4232h_i2c{channel=1;dir_bitmask=0xF0;val_bitmask=0xF0}/pcal6524h{addr=0x22;port=1;pin_bitmask=0x20;opendrain=1;}", initinfo: 0x31}
