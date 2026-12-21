@@ -9,9 +9,21 @@
 #define ftdi_usb_open_dev mock_ftdi_usb_open_dev
 #define ftdi_usb_close mock_ftdi_usb_close
 #define ftdi_get_error_string mock_ftdi_get_error_string
+#define ftdi_eeprom_initdefaults mock_ftdi_eeprom_initdefaults
+#define ftdi_set_eeprom_value mock_ftdi_set_eeprom_value
+#define ftdi_set_eeprom_user_data mock_ftdi_set_eeprom_user_data
+#define ftdi_erase_eeprom mock_ftdi_erase_eeprom
+#define ftdi_get_eeprom_value mock_ftdi_get_eeprom_value
+#define ftdi_eeprom_build mock_ftdi_eeprom_build
+#define ftdi_write_eeprom mock_ftdi_write_eeprom
+#define ftdi_read_eeprom mock_ftdi_read_eeprom
+#define ftdi_get_eeprom_buf mock_ftdi_get_eeprom_buf
+#define ftdi_eeprom_decode mock_ftdi_eeprom_decode
+#define ftdi_eeprom_get_strings mock_ftdi_eeprom_get_strings
 #define libusb_get_port_numbers mock_libusb_get_port_numbers
 #define libusb_get_bus_number mock_libusb_get_bus_number
 #include "../port.c"
+#include "../bcu_ftdi_eeprom.h"
 
 static struct ftdi_context mock_context;
 static struct ftdi_device_list devices[2];
@@ -87,6 +99,222 @@ uint8_t mock_libusb_get_bus_number(libusb_device *device)
 	return 255;
 }
 
+enum eeprom_stage {
+	INIT_DEFAULTS, SET_VALUE, SET_USER_AREA, ERASE, GET_CHIP, BUILD, WRITE,
+	READ, GET_SIZE, GET_IMAGE, DECODE, GET_SERIAL,
+};
+
+static struct {
+	enum eeprom_stage stages[16];
+	int calls, fail_at, chip, size;
+	unsigned char descriptor_len;
+} eeprom_port;
+
+static int eeprom_step(struct ftdi_context *ftdi, enum eeprom_stage stage)
+{
+	assert(ftdi == &mock_context && eeprom_port.calls < 16);
+	eeprom_port.stages[eeprom_port.calls++] = stage;
+	return eeprom_port.calls == eeprom_port.fail_at ? -6 : 0;
+}
+
+static void reset_eeprom_port(int fail_at)
+{
+	memset(&eeprom_port, 0, sizeof(eeprom_port));
+	eeprom_port.fail_at = fail_at;
+	eeprom_port.chip = 0x46;
+	eeprom_port.size = 0x80;
+	eeprom_port.descriptor_len = 14;
+}
+
+int mock_ftdi_eeprom_initdefaults(struct ftdi_context *ftdi, char *manufacturer, char *product, char *serial)
+{
+	assert(!manufacturer && !product && strcmp(serial, "AB1234") == 0);
+	return eeprom_step(ftdi, INIT_DEFAULTS);
+}
+
+int mock_ftdi_set_eeprom_value(struct ftdi_context *ftdi, enum ftdi_eeprom_value key, int value)
+{
+	assert((key == MAX_POWER && value == 100) ||
+	       (key == USER_DATA_ADDR && value == FTDI_EEPROM_UAREA_START) ||
+	       ((key == CHANNEL_A_DRIVER || key == CHANNEL_B_DRIVER || key == CHANNEL_C_DRIVER ||
+		 key == CHANNEL_D_DRIVER) && value == DRIVER_VCP));
+	return eeprom_step(ftdi, SET_VALUE);
+}
+
+int mock_ftdi_set_eeprom_user_data(struct ftdi_context *ftdi, const char *data, int size)
+{
+	assert(size == BCU_FTDI_EEPROM_USE_LEN && (unsigned char)data[0] == 0x0d);
+	return eeprom_step(ftdi, SET_USER_AREA);
+}
+
+int mock_ftdi_erase_eeprom(struct ftdi_context *ftdi)
+{
+	return eeprom_step(ftdi, ERASE);
+}
+
+int mock_ftdi_get_eeprom_value(struct ftdi_context *ftdi, enum ftdi_eeprom_value key, int *value)
+{
+	assert(key == CHIP_TYPE || key == CHIP_SIZE);
+	int status = eeprom_step(ftdi, key == CHIP_TYPE ? GET_CHIP : GET_SIZE);
+	if (!status)
+		*value = key == CHIP_TYPE ? eeprom_port.chip : eeprom_port.size;
+	return status;
+}
+
+int mock_ftdi_eeprom_build(struct ftdi_context *ftdi)
+{
+	int status = eeprom_step(ftdi, BUILD);
+	return status ? status : 42; /* libftdi build has a nonzero success value. */
+}
+
+int mock_ftdi_write_eeprom(struct ftdi_context *ftdi)
+{
+	return eeprom_step(ftdi, WRITE);
+}
+
+int mock_ftdi_read_eeprom(struct ftdi_context *ftdi)
+{
+	return eeprom_step(ftdi, READ);
+}
+
+int mock_ftdi_get_eeprom_buf(struct ftdi_context *ftdi, unsigned char *buf, int size)
+{
+	assert(size == eeprom_port.size);
+	memset(buf, 0, size);
+	buf[0x12] = 0x40;
+	buf[0x13] = eeprom_port.descriptor_len;
+	memset(buf + FTDI_EEPROM_UAREA_START, 0x0d, BCU_FTDI_EEPROM_USE_LEN);
+	return eeprom_step(ftdi, GET_IMAGE);
+}
+
+int mock_ftdi_eeprom_decode(struct ftdi_context *ftdi, int verbose)
+{
+	assert(verbose == 0);
+	return eeprom_step(ftdi, DECODE);
+}
+
+int mock_ftdi_eeprom_get_strings(struct ftdi_context *ftdi, char *manufacturer, int mfr_len,
+				 char *product, int prod_len, char *serial, int serial_len)
+{
+	assert(!manufacturer && !product && mfr_len == 0 && prod_len == 0 && serial_len >= 7);
+	strcpy(serial, "AB1234");
+	return eeprom_step(ftdi, GET_SERIAL);
+}
+
+static void test_eeprom_port(void)
+{
+	static const enum eeprom_stage write_stages[] = {
+		INIT_DEFAULTS, SET_VALUE, SET_VALUE, SET_VALUE, SET_VALUE, SET_VALUE, SET_VALUE,
+		SET_USER_AREA, ERASE, GET_CHIP, BUILD, WRITE,
+	};
+	static const enum eeprom_stage read_stages[] = {READ, GET_SIZE, GET_IMAGE, DECODE, GET_SERIAL};
+	int write_count = sizeof(write_stages) / sizeof(write_stages[0]);
+	int read_count = sizeof(read_stages) / sizeof(read_stages[0]);
+	struct ftdi_info fi = {.ftdi = &mock_context, .isinit = 1};
+	unsigned char data[BCU_FTDI_EEPROM_USE_LEN], serial[BCU_FTDI_EEPROM_SN_LEN];
+	unsigned char expected[sizeof(data)];
+	const unsigned int addr = FTDI_EEPROM_UAREA_START;
+
+	mock_context.type = TYPE_4232H;
+	memset(expected, 0x0d, sizeof(expected));
+	for (int failure = 0; failure <= write_count; failure++) {
+		int calls = failure ? failure : write_count;
+
+		reset_eeprom_port(failure);
+		memcpy(data, expected, sizeof(data));
+		memcpy(serial, "AB1234", sizeof(serial));
+		assert(ft_write_eeprom(&fi, addr, data, sizeof(data), serial) == (failure ? -6 : 0));
+		assert(calls == eeprom_port.calls);
+		assert(memcmp(write_stages, eeprom_port.stages, calls * sizeof(write_stages[0])) == 0);
+	}
+	reset_eeprom_port(0);
+	eeprom_port.chip = -1;
+	assert(ft_write_eeprom(&fi, addr, data, sizeof(data), serial) < 0 && eeprom_port.calls == 10);
+	reset_eeprom_port(1);
+	assert(ft_erase_eeprom(&fi) == -6 && eeprom_port.calls == 1);
+	reset_eeprom_port(0);
+	assert(ft_write_eeprom(&fi, 255, data, sizeof(data), serial) < 0 && !eeprom_port.calls);
+	for (int failure = 0; failure <= read_count; failure++) {
+		int calls = failure ? failure : read_count;
+
+		reset_eeprom_port(failure);
+		memset(data, 0xa5, sizeof(data));
+		memcpy(serial, "OLD001", sizeof(serial));
+		assert(ft_read_eeprom(&fi, addr, data, sizeof(data), serial) == (failure ? -6 : 0));
+		assert(calls == eeprom_port.calls);
+		assert(memcmp(read_stages, eeprom_port.stages, calls * sizeof(read_stages[0])) == 0);
+		assert(strcmp((char *)serial, failure ? "OLD001" : "AB1234") == 0);
+		for (size_t i = 0; i < sizeof(data); i++)
+			assert(data[i] == (failure ? 0xa5 : expected[i]));
+	}
+	reset_eeprom_port(0);
+	eeprom_port.size = -1; /* Empty chip must not be passed to decode. */
+	assert(ft_read_eeprom(&fi, addr, data, sizeof(data), serial) < 0 && eeprom_port.calls == 2);
+	reset_eeprom_port(0);
+	assert(ft_read_eeprom(&fi, 0x7f, data, sizeof(data), serial) < 0 && eeprom_port.calls == 2);
+	reset_eeprom_port(0);
+	eeprom_port.descriptor_len = 0x50;
+	assert(ft_read_eeprom(&fi, addr, data, sizeof(data), serial) < 0 && eeprom_port.calls == 3);
+}
+
+static struct {
+	struct eeprom_device device;
+	unsigned char bytes[BCU_FTDI_EEPROM_USE_LEN];
+	int read_status, write_status, writes;
+} user_area;
+
+static int user_area_read(void *device, unsigned char *data, unsigned int addr, int size, unsigned char *serial)
+{
+	assert(device == &user_area.device && addr == FTDI_EEPROM_UAREA_START && size == sizeof(user_area.bytes));
+	if (user_area.read_status)
+		return user_area.read_status;
+	memcpy(data, user_area.bytes, sizeof(user_area.bytes));
+	memcpy(serial, "AB1234", BCU_FTDI_EEPROM_SN_LEN);
+	return 0;
+}
+
+static int user_area_write(void *device, unsigned char *data, unsigned int addr, int size, unsigned char *serial)
+{
+	assert(device == &user_area.device && addr == FTDI_EEPROM_UAREA_START && size == sizeof(user_area.bytes));
+	assert(memchr(serial, '\0', BCU_FTDI_EEPROM_SN_LEN));
+	user_area.writes++;
+	memcpy(user_area.bytes, data, sizeof(user_area.bytes));
+	return user_area.write_status;
+}
+
+static void test_eeprom_user_area(void)
+{
+	const struct ftdi_eeprom_user_area defaults = {
+		.config_flag = 1, .board_id = 9, .board_rev_c = 1, .board_rev_n = 3, .sn = 123,
+	};
+	struct ftdi_eeprom_user_area expected_board = defaults;
+	unsigned char first_write[BCU_FTDI_EEPROM_USE_LEN];
+	unsigned short sn = 555;
+
+	user_area.device.eeprom_read = user_area_read;
+	user_area.device.eeprom_write = user_area_write;
+	user_area.read_status = 15; /* Positive D2XX errors are not data. */
+	assert(bcu_ftdi_eeprom_read(&user_area.device, ftdi_eeprom_sn, &sn) == 15 && sn == 555);
+	assert(bcu_eeprom_checkboard(&user_area.device, &expected_board) == 15);
+	assert(bcu_ftdi_eeprom_print(&user_area.device) == 15);
+	assert(bcu_ftdi_eeprom_update_usr_sn(&user_area.device, sn) == 15 && !user_area.writes);
+	/* On an unprogrammed chip the explicit default write does not need a read. */
+	user_area.write_status = 12;
+	assert(bcu_ftdi_eeprom_write_default(&user_area.device, &defaults) == 12);
+	memcpy(first_write, user_area.bytes, sizeof(first_write));
+	user_area.write_status = 0;
+	assert(bcu_ftdi_eeprom_write_default(&user_area.device, &defaults) == 0);
+	assert(user_area.writes == 2 && memcmp(first_write, user_area.bytes, sizeof(first_write)) == 0);
+	user_area.read_status = 0;
+	assert(bcu_eeprom_checkboard(&user_area.device, &expected_board) == 0);
+	expected_board.board_rev_n++;
+	assert(bcu_eeprom_checkboard(&user_area.device, &expected_board) == -11);
+	expected_board.board_id++;
+	assert(bcu_eeprom_checkboard(&user_area.device, &expected_board) == BCU_EEPROM_MODEL_MISMATCH);
+	assert(bcu_ftdi_eeprom_update_usr_sn(&user_area.device, 555) == 0);
+	assert(bcu_ftdi_eeprom_read(&user_area.device, ftdi_eeprom_sn, &sn) == 0 && sn == 555);
+}
+
 void test_port_open(void)
 {
 	struct ftdi_info fi = {0};
@@ -111,4 +339,6 @@ void test_port_open(void)
 	assert(ft_close(&fi) == 0 && !fi.isinit && !fi.ftdi && !live);
 	assert(fi.location_id[0] == '\0');
 	assert(ft_close(&fi) == 0 && opened == 2);
+	test_eeprom_port();
+	test_eeprom_user_area();
 }

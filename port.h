@@ -134,6 +134,10 @@ enum BITMODE
 #define LIST_DEVICE_MODE_PRINT		0
 #define LIST_DEVICE_MODE_OUTPUT		1
 
+/* BCU's EEPROM user data starts here in the raw image. D2XX uses user-area offset 0. */
+#define FTDI_EEPROM_UAREA_START 0x1A
+#define FTDI_EEPROM_SN_LEN 7 /* six characters plus NUL */
+
 int ft_init(struct ftdi_info* ftdi);
 int ft_open_channel(struct ftdi_info* fi, int channel);
 int ft_open_channel_by_id(struct ftdi_info* fi, int channel, const char* id);
@@ -147,6 +151,7 @@ int ft_clear_buffer(struct ftdi_info* ftdi);
 int ft_list_devices(char location_str[][MAX_LOCATION_ID_LENGTH], int *board_num, int mode);
 void us_sleep(int duration);
 void msleep(int duration);
+/* EEPROM operations return 0 on success and a nonzero error otherwise. */
 int ft_erase_eeprom(struct ftdi_info* ftdi);
 int ft_write_eeprom(struct ftdi_info* ftdi, unsigned int startaddr, unsigned char* buffer, int size, unsigned char* sn_buf);
 int ft_read_eeprom(struct ftdi_info* ftdi, unsigned int startaddr, unsigned char* data_buf, int data_size, unsigned char* sn_buf);

@@ -40,7 +40,11 @@
 
 #include "bcu_ftdi_eeprom.h"
 
-void data_add_1(struct ftdi_eeprom_user_area* data)
+/* Preserve the current on-device layout without accessing an unaligned byte buffer. */
+typedef char bcu_eeprom_user_area_must_be_ten_bytes[
+	sizeof(struct ftdi_eeprom_user_area) == BCU_FTDI_EEPROM_USE_LEN ? 1 : -1];
+
+static void data_add_1(struct ftdi_eeprom_user_area* data)
 {
 	data->board_id += 0x40;
 	data->board_rev_c += 1;
@@ -55,7 +59,7 @@ void data_add_1(struct ftdi_eeprom_user_area* data)
 	data->sn += 0x0101;
 }
 
-void data_minus_1(struct ftdi_eeprom_user_area* data)
+static void data_minus_1(struct ftdi_eeprom_user_area* data)
 {
 	data->board_id -= 0x40;
 	data->board_rev_c -= 1;
@@ -70,10 +74,10 @@ void data_minus_1(struct ftdi_eeprom_user_area* data)
 	data->sn -= 0x0101;
 }
 
-char* get_code_definition(int field, unsigned int code_idx)
+static const char *get_code_definition(int field, unsigned int code_idx)
 {
 	int i = 0;
-	while (ftdi_eeprom_field[i].definition != NULL)
+	while (ftdi_eeprom_field && ftdi_eeprom_field[i].definition != NULL)
 	{
 		if (ftdi_eeprom_field[i].field == field &&
 			ftdi_eeprom_field[i].code == code_idx)
@@ -83,7 +87,7 @@ char* get_code_definition(int field, unsigned int code_idx)
 		i++;
 	}
 
-	return NULL;
+	return "Unknown";
 }
 
 void bcu_random_sn(unsigned char* sn, int len)
@@ -107,25 +111,33 @@ int bcu_ftdi_eeprom_erase(struct eeprom_device* eeprom)
 	return eeprom->eeprom_erase(eeprom);
 }
 
-int bcu_ftdi_eeprom_read(struct eeprom_device* eeprom, unsigned int read_idx, void* read_buf)
+static int read_user_area(struct eeprom_device *eeprom, struct ftdi_eeprom_user_area *data,
+			  unsigned char *ftdi_sn)
 {
-	struct ftdi_eeprom_data eeprom_data;
-	struct ftdi_eeprom_user_area* eeprom_ua_data = (struct ftdi_eeprom_user_area*)eeprom_data.ua_data;
-	int ret = 0, temp = 0;
+	int status;
 
-	((char *)read_buf)[0] = 0;
-
-	ret = eeprom->eeprom_read(eeprom, eeprom_data.ua_data, BCU_FTDI_EEPROM_UAREA_SADDR, BCU_FTDI_EEPROM_USE_LEN, eeprom_data.ftdi_sn);
-	if (ret < 0)
-		return ret;
-
-	data_minus_1(eeprom_ua_data);
-
-	if (eeprom_ua_data->config_flag == 0x0 || eeprom_ua_data->config_flag == 0x3)
-	{
-		printf("Invalid EEPROM context, use -w option to write the default values.\n");
+	/* AT24-backed boards do not supply a USB serial number. */
+	memset(ftdi_sn, 0, BCU_FTDI_EEPROM_SN_LEN);
+	status = eeprom->eeprom_read(eeprom, (unsigned char *)data, BCU_FTDI_EEPROM_UAREA_SADDR,
+				     BCU_FTDI_EEPROM_USE_LEN, ftdi_sn);
+	if (status)
+		return status;
+	if (data->config_flag == 0x0 || data->config_flag == 0x3) {
+		fprintf(stderr, "Invalid EEPROM context, use -w option to write the default values.\n");
 		return -1;
 	}
+	data_minus_1(data);
+	return 0;
+}
+
+int bcu_ftdi_eeprom_read(struct eeprom_device* eeprom, unsigned int read_idx, void* read_buf)
+{
+	struct ftdi_eeprom_user_area data, *eeprom_ua_data = &data;
+	unsigned char serial[BCU_FTDI_EEPROM_SN_LEN];
+	int ret = read_user_area(eeprom, &data, serial), temp = 0;
+
+	if (ret)
+		return ret;
 
 	switch (read_idx)
 	{
@@ -171,23 +183,12 @@ int bcu_ftdi_eeprom_read(struct eeprom_device* eeprom, unsigned int read_idx, vo
 
 int bcu_ftdi_eeprom_read_code(struct eeprom_device* eeprom, unsigned int read_idx, void* read_buf)
 {
-	struct ftdi_eeprom_data eeprom_data;
-	struct ftdi_eeprom_user_area* eeprom_ua_data = (struct ftdi_eeprom_user_area*)eeprom_data.ua_data;
-	int ret = 0, temp = 0;
+	struct ftdi_eeprom_user_area data, *eeprom_ua_data = &data;
+	unsigned char serial[BCU_FTDI_EEPROM_SN_LEN];
+	int ret = read_user_area(eeprom, &data, serial), temp = 0;
 
-	((char *)read_buf)[0] = 0;
-
-	ret = eeprom->eeprom_read(eeprom, eeprom_data.ua_data, BCU_FTDI_EEPROM_UAREA_SADDR, BCU_FTDI_EEPROM_USE_LEN, eeprom_data.ftdi_sn);
-	if (ret < 0)
+	if (ret)
 		return ret;
-
-	data_minus_1(eeprom_ua_data);
-
-	if (eeprom_ua_data->config_flag == 0x0 || eeprom_ua_data->config_flag == 0x3)
-	{
-		printf("Invalid EEPROM context, use -w option to write the default values.\n");
-		return -1;
-	}
 
 	switch (read_idx)
 	{
@@ -236,29 +237,16 @@ int bcu_ftdi_eeprom_read_code(struct eeprom_device* eeprom, unsigned int read_id
 
 int bcu_ftdi_eeprom_print(struct eeprom_device* eeprom)
 {
-	struct ftdi_eeprom_data eeprom_data;
-	struct ftdi_eeprom_user_area* eeprom_ua_data = (struct ftdi_eeprom_user_area*)eeprom_data.ua_data;
-	int ret = 0;
+	struct ftdi_eeprom_user_area data, *eeprom_ua_data = &data;
+	unsigned char serial[BCU_FTDI_EEPROM_SN_LEN];
+	int ret = read_user_area(eeprom, &data, serial);
 	char rev[3] = {0};
 
-	ret = eeprom->eeprom_read(eeprom, eeprom_data.ua_data, BCU_FTDI_EEPROM_UAREA_SADDR, BCU_FTDI_EEPROM_USE_LEN, eeprom_data.ftdi_sn);
-	if (ret < 0)
+	if (ret)
 		return ret;
 
-	data_minus_1(eeprom_ua_data);
-
-	// for (int i = 0; i <10; i++)
-	// 	printf("0x%x ", eeprom_data.ua_data[i]);
-	// printf("\n");
-
-	if (eeprom_ua_data->config_flag == 0x0 || eeprom_ua_data->config_flag == 0x3)
-	{
-		printf("Invalid EEPROM context, use -w option to write the default values.\n");
-		return -1;
-	}
-
 	if (eeprom->device.parent == NULL)
-		printf("\nFTDI EEPROM SN: %s\n", eeprom_data.ftdi_sn);
+		printf("\nFTDI EEPROM SN: %s\n", serial);
 	else
 		printf("\n");
 
@@ -289,47 +277,34 @@ int bcu_ftdi_eeprom_print(struct eeprom_device* eeprom)
 	return 0;
 }
 
-int bcu_ftdi_eeprom_write_default_sn(struct eeprom_device* eeprom, struct ftdi_eeprom_user_area* ua_data, unsigned char* ftdi_sn)
+static int write_user_area(struct eeprom_device *eeprom, const struct ftdi_eeprom_user_area *data,
+			   unsigned char *ftdi_sn)
 {
-	int ret = 0;
-	unsigned char* wbuf = (unsigned char*)ua_data;
+	struct ftdi_eeprom_user_area encoded = *data;
 
-	data_add_1(ua_data);
-
-	ret = eeprom->eeprom_write(eeprom, wbuf, BCU_FTDI_EEPROM_UAREA_SADDR, BCU_FTDI_EEPROM_USE_LEN, ftdi_sn);
-
-	return ret;
+	data_add_1(&encoded);
+	return eeprom->eeprom_write(eeprom, (unsigned char *)&encoded, BCU_FTDI_EEPROM_UAREA_SADDR,
+				    BCU_FTDI_EEPROM_USE_LEN, ftdi_sn);
 }
 
-int bcu_ftdi_eeprom_write_default(struct eeprom_device* eeprom, struct ftdi_eeprom_user_area* ua_data)
+int bcu_ftdi_eeprom_write_default(struct eeprom_device* eeprom, const struct ftdi_eeprom_user_area* ua_data)
 {
-	int ret = 0;
 	unsigned char sn[BCU_FTDI_EEPROM_SN_LEN] = {0};
 
+	if (!ua_data)
+		return -1;
 	bcu_random_sn(sn, BCU_FTDI_EEPROM_SN_LEN - 1);
-
-	ret = bcu_ftdi_eeprom_write_default_sn(eeprom, ua_data, sn);
-
-	return ret;
+	return write_user_area(eeprom, ua_data, sn);
 }
 
 int bcu_ftdi_eeprom_write(struct eeprom_device* eeprom, unsigned int write_idx, void* write_buf)
 {
-	struct ftdi_eeprom_data eeprom_data;
-	struct ftdi_eeprom_user_area* eeprom_ua_data = (struct ftdi_eeprom_user_area*)eeprom_data.ua_data;
-	int ret = 0, temp = 0;
+	struct ftdi_eeprom_user_area data, *eeprom_ua_data = &data;
+	unsigned char serial[BCU_FTDI_EEPROM_SN_LEN];
+	int ret = read_user_area(eeprom, &data, serial), temp = 0;
 
-	ret = eeprom->eeprom_read(eeprom, eeprom_data.ua_data, BCU_FTDI_EEPROM_UAREA_SADDR, BCU_FTDI_EEPROM_USE_LEN, eeprom_data.ftdi_sn);
-	if (ret < 0)
+	if (ret)
 		return ret;
-
-	data_minus_1(eeprom_ua_data);
-
-	if (eeprom_ua_data->config_flag == 0x0 || eeprom_ua_data->config_flag == 0x3)
-	{
-		printf("Invalid EEPROM context, use -w option to write the default values.\n");
-		return -1;
-	}
 
 	switch (write_idx)
 	{
@@ -369,18 +344,17 @@ int bcu_ftdi_eeprom_write(struct eeprom_device* eeprom, unsigned int write_idx, 
 		eeprom_ua_data->sn = temp;
 		break;
 	case ftdi_eeprom_ftdi_sn:
-		memset(eeprom_data.ftdi_sn, 0, BCU_FTDI_EEPROM_SN_LEN); // Clear the buffer first
-		strncpy((char*)eeprom_data.ftdi_sn, (char*)write_buf, BCU_FTDI_EEPROM_SN_LEN - 1);
+		if (!write_buf || !memchr(write_buf, '\0', BCU_FTDI_EEPROM_SN_LEN)) {
+			fprintf(stderr, "FTDI EEPROM serial number is too long\n");
+			return -1;
+		}
+		strcpy((char *)serial, (const char *)write_buf);
 		break;
 	default:
-		break;
+		return -1;
 	}
 
-	data_add_1(eeprom_ua_data);
-
-	ret = eeprom->eeprom_write(eeprom, eeprom_data.ua_data, BCU_FTDI_EEPROM_UAREA_SADDR, BCU_FTDI_EEPROM_USE_LEN, eeprom_data.ftdi_sn);
-
-	return ret;
+	return write_user_area(eeprom, &data, serial);
 }
 
 int bcu_ftdi_eeprom_update_usr_sn(struct eeprom_device* eeprom, unsigned short ua_sn)
@@ -410,23 +384,18 @@ int bcu_ftdi_eeprom_update_pmic_rev(struct eeprom_device* eeprom, unsigned char*
 
 int bcu_eeprom_checkboard(struct eeprom_device* eeprom, struct ftdi_eeprom_user_area* eeprom_data)
 {
-	unsigned short board_id;
-	unsigned char board_rev[3];
-	int status = 0;
+	struct ftdi_eeprom_user_area data;
+	unsigned char serial[BCU_FTDI_EEPROM_SN_LEN];
+	int status = read_user_area(eeprom, &data, serial);
 
-	status = bcu_ftdi_eeprom_read_code(eeprom, ftdi_eeprom_board_id, &board_id);
 	if (status)
 		return status;
 
-	if (board_id != eeprom_data->board_id)
-		return -1;
+	if (data.board_id != eeprom_data->board_id)
+		return BCU_EEPROM_MODEL_MISMATCH;
 
-	status = bcu_ftdi_eeprom_read_code(eeprom, ftdi_eeprom_board_rev, board_rev);
-	if (status)
-		return status;
-
-	if (board_rev[0] != eeprom_data->board_rev_c ||
-	    board_rev[1] != eeprom_data->board_rev_n)
+	if (data.board_rev_c != eeprom_data->board_rev_c ||
+	    data.board_rev_n != eeprom_data->board_rev_n)
 		return -11;
 
 	return 0;

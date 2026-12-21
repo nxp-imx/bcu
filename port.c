@@ -50,10 +50,6 @@ char GV_LOCATION_ID[MAX_LOCATION_ID_LENGTH] = "";
 #define FT4232H_VENDOR_ID  0x0403
 #define FT4232H_PRODUCT_ID 0x6011
 
-#ifdef _WIN32
-EEPROM_DATA epdata = { 0 };
-#endif
-
 int ft_init(struct ftdi_info* ftdi)
 {
 	(void)ftdi;
@@ -91,25 +87,6 @@ int ft_init(struct ftdi_info* ftdi)
 	FT_LOAD(FT_EE_uaread, "FT_EE_UARead");
 	FT_LOAD(FT_EE_uawrite, "FT_EE_UAWrite");
 #undef FT_LOAD
-
-	epdata.verify1 = 0x00000000;
-	epdata.verify2 = 0xffffffff;
-	epdata.ver = 0x4;
-	epdata.vid = 0x0403;
-	epdata.pid = 0x6011;
-	epdata.mfr = "";
-	epdata.mfrid = "";
-	epdata.desc = "FT4232H";
-	epdata.sn = "123456";
-	epdata.max_p = 100;
-	epdata.pnp = 1;
-	epdata.r_wakeup = 0;
-	epdata.snen8 = 1;
-	epdata.a_vcp8 = 1;
-	epdata.b_vcp8 = 1;
-	epdata.c_vcp8 = 1;
-	epdata.d_vcp8 = 1;
-
 #endif
 	return 0;
 }
@@ -463,212 +440,247 @@ out:
 #endif
 }
 
-int ft_erase_eeprom(struct ftdi_info* ftdi)
+enum { FTDI_EEPROM_IMAGE_MAX = 256 };
+
+static int ft_eeprom_error(struct ftdi_info *ftdi, const char *operation, int status)
 {
 #ifdef _WIN32
-	int status = 0;
+	(void)ftdi;
+	fprintf(stderr, "%s failed (D2XX status %d)\n", operation, status);
+#else
+	fprintf(stderr, "%s failed (%d): %s\n", operation, status,
+		ftdi_get_error_string(ftdi->ftdi));
+#endif
+	return status;
+}
 
+static int ft_valid_eeprom_range(unsigned int startaddr, int size, unsigned int capacity)
+{
+	return size > 0 && startaddr <= capacity && (unsigned int)size <= capacity - startaddr;
+}
+
+#ifdef _WIN32
+/* D2XX's FT_EEPROM_NOT_PROGRAMMED is distinct from a read error or no EEPROM. */
+enum { D2XX_EEPROM_NOT_PROGRAMMED = 15 };
+
+struct d2xx_eeprom {
+	EEPROM_DATA program;
+	char manufacturer[64], manufacturer_id[64], description[64], serial[64];
+};
+
+static int d2xx_eeprom_read_program(struct ftdi_info *ftdi, struct d2xx_eeprom *data)
+{
+	data->program.verify2 = 0xffffffff;
+	data->program.ver = 4; /* FT4232H extensions */
+	data->program.mfr = data->manufacturer;
+	data->program.mfrid = data->manufacturer_id;
+	data->program.desc = data->description;
+	data->program.sn = data->serial;
+	return ftdi->FT_EEPROM_read(ftdi->ftdi, &data->program);
+}
+
+static int d2xx_eeprom_check_user_size(struct ftdi_info *ftdi, int size)
+{
+	DWORD capacity = 0;
+	int status = ftdi->FT_EE_uasize(ftdi->ftdi, &capacity);
+
+	if (status)
+		return ft_eeprom_error(ftdi, "FT_EE_UASize", status);
+	if ((DWORD)size > capacity) {
+		fprintf(stderr, "FTDI EEPROM user area too small (%lu bytes for %d requested)\n",
+			(unsigned long)capacity, size);
+		return -1;
+	}
+	return 0;
+}
+#endif
+
+int ft_erase_eeprom(struct ftdi_info *ftdi)
+{
+	int status;
+
+#ifdef _WIN32
 	status = ftdi->FT_EEPROM_erase(ftdi->ftdi);
-	return 0;
 #else
-	struct ftdi_context* ftdic = ftdi->ftdi;
-
-	return ftdi_erase_eeprom(ftdic);
+	status = ftdi_erase_eeprom(ftdi->ftdi);
 #endif
+	return status ? ft_eeprom_error(ftdi, "FTDI EEPROM erase", status) : 0;
 }
 
-/*write 'size' byte of data store in 'buffer' to the ftdi chip*/
-int ft_write_eeprom(struct ftdi_info* ftdi, unsigned int startaddr, unsigned char* buffer, int size, unsigned char* sn_buf)
+int ft_write_eeprom(struct ftdi_info *ftdi, unsigned int startaddr, unsigned char *buffer,
+		    int size, unsigned char *sn_buf)
 {
+	int status;
+
+	if (!buffer || !sn_buf || !memchr(sn_buf, '\0', FTDI_EEPROM_SN_LEN) ||
+	    !ft_valid_eeprom_range(startaddr, size, FTDI_EEPROM_IMAGE_MAX)) {
+		fprintf(stderr, "Invalid FTDI EEPROM write range or serial number\n");
+		return -1;
+	}
+
 #ifdef _WIN32
-	EEPROM_DATA ep_data;
-	int status = 0;
-	char temp[64];
-	char sn[64] = { 0 };
-	ep_data.verify1 = 0x00000000;
-	ep_data.verify2 = 0xffffffff;
-	ep_data.ver = 0x4;
-	ep_data.mfr = temp;
-	ep_data.mfrid = temp;
-	ep_data.desc = temp;
-	ep_data.sn = sn;
+	static const EEPROM_DATA defaults = {
+		.verify2 = 0xffffffff, .ver = 4, .vid = FT4232H_VENDOR_ID, .pid = FT4232H_PRODUCT_ID,
+		.mfr = "", .mfrid = "", .desc = "FT4232H", .max_p = 100, .pnp = 1, .snen8 = 1,
+		.a_vcp8 = 1, .b_vcp8 = 1, .c_vcp8 = 1, .d_vcp8 = 1,
+	};
+	struct d2xx_eeprom data = {0};
 
-	status = ftdi->FT_EEPROM_read(ftdi->ftdi, &ep_data);
-	if (!status)
-	{
-		strcpy(ep_data.sn, sn_buf);
-		status = ftdi->FT_EEPROM_program(ftdi->ftdi, &ep_data);
-		status = ftdi->FT_EE_uawrite(ftdi->ftdi, buffer, size);
+	if (startaddr != FTDI_EEPROM_UAREA_START)
+		return -1;
+	status = d2xx_eeprom_read_program(ftdi, &data);
+	if (status == D2XX_EEPROM_NOT_PROGRAMMED) {
+		data.program = defaults;
+	} else if (status) {
+		return ft_eeprom_error(ftdi, "FT_EE_Read", status);
+	} else {
+		if (!memchr(data.manufacturer, '\0', sizeof(data.manufacturer)) ||
+		    !memchr(data.manufacturer_id, '\0', sizeof(data.manufacturer_id)) ||
+		    !memchr(data.description, '\0', sizeof(data.description))) {
+			fprintf(stderr, "Invalid FTDI EEPROM descriptor string\n");
+			return -1;
+		}
+		status = d2xx_eeprom_check_user_size(ftdi, size);
+		if (status)
+			return status;
 	}
-	else
-	{
-		epdata.sn = sn_buf;
-		int a = sizeof(epdata);
-		status = ftdi->FT_EEPROM_program(ftdi->ftdi, &epdata);
-		status = ftdi->FT_EE_uawrite(ftdi->ftdi, buffer, size);
-	}
-
-	return status;
+	strcpy(data.serial, (const char *)sn_buf);
+	data.program.sn = data.serial;
+	status = ftdi->FT_EEPROM_program(ftdi->ftdi, &data.program);
+	if (status)
+		return ft_eeprom_error(ftdi, "FT_EE_Program", status);
+	/* Programming the descriptors can change the available user-area size. */
+	status = d2xx_eeprom_check_user_size(ftdi, size);
+	if (status)
+		return status;
+	status = ftdi->FT_EE_uawrite(ftdi->ftdi, buffer, (DWORD)size);
+	return status ? ft_eeprom_error(ftdi, "FT_EE_UAWrite", status) : 0;
 #else
-	int f;
-	int value;
-	int retval = 0;
-	struct ftdi_context* ftdic = ftdi->ftdi;
+	const struct { enum ftdi_eeprom_value key; int value; } config[] = {
+		{MAX_POWER, 100}, {USER_DATA_ADDR, (int)startaddr},
+		{CHANNEL_A_DRIVER, DRIVER_VCP}, {CHANNEL_B_DRIVER, DRIVER_VCP},
+		{CHANNEL_C_DRIVER, DRIVER_VCP}, {CHANNEL_D_DRIVER, DRIVER_VCP},
+	};
+	struct ftdi_context *ftdic = ftdi->ftdi;
+	int chip;
 
+	/* The port opens only the FT4232H VID/PID; retain its existing EEPROM layout. */
 	ftdic->type = TYPE_4232H;
-
-	ftdi_eeprom_initdefaults(ftdic, NULL, NULL, (char *)sn_buf);//--------------------------------------------------
-	f = ftdi_erase_eeprom(ftdic);
-	if (ftdi_set_eeprom_value(ftdic, MAX_POWER, 100) < 0)
-	{
-		fprintf(stdout, "ftdi_set_eeprom_value: %d (%s)\n",
-			f, ftdi_get_error_string(ftdic));
+	status = ftdi_eeprom_initdefaults(ftdic, NULL, NULL, (char *)sn_buf);
+	if (status)
+		return ft_eeprom_error(ftdi, "ftdi_eeprom_initdefaults", status);
+	for (size_t i = 0; i < sizeof(config) / sizeof(config[0]); i++) {
+		status = ftdi_set_eeprom_value(ftdic, config[i].key, config[i].value);
+		if (status)
+			return ft_eeprom_error(ftdi, "ftdi_set_eeprom_value", status);
 	}
-
-	f = ftdi_erase_eeprom(ftdic);/* needed to determine EEPROM chip type */
-	if (ftdi_get_eeprom_value(ftdic, CHIP_TYPE, &value) < 0)
-	{
-		fprintf(stdout, "ftdi_get_eeprom_value: %d (%s)\n",
-			f, ftdi_get_error_string(ftdic));
+	status = ftdi_set_eeprom_user_data(ftdic, (const char *)buffer, size);
+	if (status)
+		return ft_eeprom_error(ftdi, "ftdi_set_eeprom_user_data", status);
+	/* libftdi detects the external EEPROM type during erase, including blank chips. */
+	status = ft_erase_eeprom(ftdi);
+	if (status)
+		return status;
+	status = ftdi_get_eeprom_value(ftdic, CHIP_TYPE, &chip);
+	if (status)
+		return ft_eeprom_error(ftdi, "ftdi_get_eeprom_value(CHIP_TYPE)", status);
+	if (chip < 0) {
+		fprintf(stderr, "No FTDI EEPROM detected\n");
+		return -1;
 	}
-	if (value == -1)
-		fprintf(stdout, "No EEPROM\n");
-
-	if (ftdi_set_eeprom_value(ftdic, USER_DATA_ADDR, startaddr) < 0)
-	{
-		fprintf(stdout, "ftdi_set_eeprom_value: %d (%s)\n",
-			f, ftdi_get_error_string(ftdic));
-	}
-
-	if (ftdi_set_eeprom_value(ftdic, CHANNEL_A_DRIVER, DRIVER_VCP) < 0)
-	{
-		fprintf(stdout, "ftdi_set_eeprom_value: %d (%s)\n",
-			f, ftdi_get_error_string(ftdic));
-	}
-	
-	if (ftdi_set_eeprom_value(ftdic, CHANNEL_B_DRIVER, DRIVER_VCP) < 0)
-	{
-		fprintf(stdout, "ftdi_set_eeprom_value: %d (%s)\n",
-			f, ftdi_get_error_string(ftdic));
-	}
-
-	if (ftdi_set_eeprom_value(ftdic, CHANNEL_C_DRIVER, DRIVER_VCP) < 0)
-	{
-		fprintf(stdout, "ftdi_set_eeprom_value: %d (%s)\n",
-			f, ftdi_get_error_string(ftdic));
-	}
-
-	if (ftdi_set_eeprom_value(ftdic, CHANNEL_D_DRIVER, DRIVER_VCP) < 0)
-	{
-		fprintf(stdout, "ftdi_set_eeprom_value: %d (%s)\n",
-			f, ftdi_get_error_string(ftdic));
-	}
-
-	if (ftdi_set_eeprom_user_data(ftdic, (const char *)buffer, size) < 0)
-	{
-		fprintf(stdout, "ftdi_get_eeprom_value: %d (%s)\n",
-			f, ftdi_get_error_string(ftdic));
-	}
-
-	f = ftdi_eeprom_build(ftdic);
-	if (f < 0)
-	{
-		fprintf(stdout, "Erase failed: %s",
-			ftdi_get_error_string(ftdic));
-		retval = -2;
-		return retval;
-	}
-
-	f = ftdi_write_eeprom(ftdic);
-	if (f < 0)
-	{
-		fprintf(stdout, "ftdi_eeprom_decode: %d (%s)\n",
-			f, ftdi_get_error_string(ftdic));
-		retval = 1;
-		return retval;
-	}
-
-	return 0;
+	status = ftdi_eeprom_build(ftdic);
+	if (status < 0) /* On success libftdi returns the user-area capacity. */
+		return ft_eeprom_error(ftdi, "ftdi_eeprom_build", status);
+	status = ftdi_write_eeprom(ftdic);
+	return status ? ft_eeprom_error(ftdi, "ftdi_write_eeprom", status) : 0;
 #endif
 }
 
-int ft_read_eeprom(struct ftdi_info* ftdi, unsigned int startaddr, unsigned char* data_buf, int data_size, unsigned char* sn_buf)
+int ft_read_eeprom(struct ftdi_info *ftdi, unsigned int startaddr, unsigned char *data_buf,
+		   int data_size, unsigned char *sn_buf)
 {
+	unsigned char buf[FTDI_EEPROM_IMAGE_MAX];
+	int status;
+
+	if (!data_buf || !sn_buf || !ft_valid_eeprom_range(startaddr, data_size, sizeof(buf))) {
+		fprintf(stderr, "Invalid FTDI EEPROM read range\n");
+		return -1;
+	}
+
 #ifdef _WIN32
-	EEPROM_DATA ep_data;
-	int status = 0;
-	char temp[64];
-	ep_data.verify1 = 0x00000000;
-	ep_data.verify2 = 0xffffffff;
-	ep_data.ver = 0x4; // EEPROM structure with FT4232H extensions
-	ep_data.mfr = temp;
-	ep_data.mfrid = temp;
-	ep_data.desc = temp;
-	ep_data.sn = sn_buf;
+	struct d2xx_eeprom data = {0};
+	DWORD read_count = 0;
 
-	status = ftdi->FT_EEPROM_read(ftdi->ftdi, &ep_data);
-
-	if (!status)
-	{
-		unsigned long EEUA_Size;
-		status = ftdi->FT_EE_uasize(ftdi->ftdi, &EEUA_Size);
-
-		unsigned char buf[256] = { 0 };
-		unsigned long BytesRead = 0;
-		status = ftdi->FT_EE_uaread(ftdi->ftdi, buf, EEUA_Size, &BytesRead);
-
-		memcpy(data_buf, buf, data_size);
+	if (startaddr != FTDI_EEPROM_UAREA_START)
+		return -1;
+	status = d2xx_eeprom_read_program(ftdi, &data);
+	if (status)
+		return ft_eeprom_error(ftdi, "FT_EE_Read", status);
+	if (!memchr(data.serial, '\0', FTDI_EEPROM_SN_LEN)) {
+		fprintf(stderr, "FTDI EEPROM serial number is too long\n");
+		return -1;
 	}
-
-	return status;
+	status = d2xx_eeprom_check_user_size(ftdi, data_size);
+	if (status)
+		return status;
+	status = ftdi->FT_EE_uaread(ftdi->ftdi, buf, (DWORD)data_size, &read_count);
+	if (status)
+		return ft_eeprom_error(ftdi, "FT_EE_UARead", status);
+	if (read_count != (DWORD)data_size) {
+		fprintf(stderr, "FT_EE_UARead returned %lu bytes, expected %d\n",
+			(unsigned long)read_count, data_size);
+		return -1;
+	}
+	memcpy(sn_buf, data.serial, FTDI_EEPROM_SN_LEN);
+	memcpy(data_buf, buf, data_size);
 #else
-	int f;
-	int value;
-	int eeprom_size;
-	unsigned char buf[256];
-	struct ftdi_context* ftdic = ftdi->ftdi;
+	struct ftdi_context *ftdic = ftdi->ftdi;
+	char serial[FTDI_EEPROM_SN_LEN + 1] = {0};
+	int chip_size, image_size;
 
-	f = ftdi_read_eeprom(ftdic);
-	if (f < 0)
-	{
-		fprintf(stderr, "ftdi_read_eeprom: %d (%s)\n",
-				f, ftdi_get_error_string(ftdic));
+	status = ftdi_read_eeprom(ftdic);
+	if (status)
+		return ft_eeprom_error(ftdi, "ftdi_read_eeprom", status);
+	status = ftdi_get_eeprom_value(ftdic, CHIP_SIZE, &chip_size);
+	if (status)
+		return ft_eeprom_error(ftdi, "ftdi_get_eeprom_value(CHIP_SIZE)", status);
+	if (chip_size != 0x40 && chip_size != 0x80 && chip_size != 0x100) {
+		fprintf(stderr, "Invalid FTDI EEPROM size; EEPROM may be empty\n");
 		return -1;
 	}
-
-	f = ftdi_eeprom_decode(ftdic, 0);
-	if (f < 0)
-	{
-		fprintf(stderr, "ftdi_eeprom_decode: %d (%s)\n",
-				f, ftdi_get_error_string(ftdic));
+	image_size = ftdic->type == TYPE_R ? 0xa0 : chip_size;
+	if (!ft_valid_eeprom_range(startaddr, data_size, image_size)) {
+		fprintf(stderr, "FTDI EEPROM read range exceeds the detected image size\n");
 		return -1;
 	}
+	status = ftdi_get_eeprom_buf(ftdic, buf, image_size);
+	if (status)
+		return ft_eeprom_error(ftdi, "ftdi_get_eeprom_buf", status);
+	/* libftdi decodes the three USB strings from the offset/length pairs at 0x0e. */
+	for (unsigned int field = 0x0e; field <= 0x12; field += 2) {
+		unsigned int length = buf[field + 1];
+		unsigned int offset = buf[field] & (chip_size - 1);
 
-	ftdi_get_eeprom_value(ftdic, CHIP_SIZE, &value);
-	if (value < 0)
-	{
-		fprintf(stderr, "No EEPROM found or EEPROM empty\n");
-		fprintf(stderr, "On empty EEPROM, use -w option to write default values\n");
+		if (!length && field != 0x12)
+			continue;
+		if (length < 2 || length % 2 || length > (unsigned int)chip_size - offset ||
+		    (field == 0x12 && length == 2)) {
+			fprintf(stderr, "Invalid FTDI EEPROM string descriptor\n");
+			return -1;
+		}
+	}
+	status = ftdi_eeprom_decode(ftdic, 0);
+	if (status)
+		return ft_eeprom_error(ftdi, "ftdi_eeprom_decode", status);
+	status = ftdi_eeprom_get_strings(ftdic, NULL, 0, NULL, 0, serial, sizeof(serial));
+	if (status)
+		return ft_eeprom_error(ftdi, "ftdi_eeprom_get_strings", status);
+	if (!serial[0] || !memchr(serial, '\0', FTDI_EEPROM_SN_LEN)) {
+		fprintf(stderr, "Invalid FTDI EEPROM serial number\n");
 		return -1;
 	}
-
-	ftdi_eeprom_get_strings(ftdic, NULL, 0, NULL, 0, (char *)sn_buf, 7);
-	if (sn_buf[0] == 0)
-	{
-		fprintf(stderr, "Invalid Serial Number\n");
-		fprintf(stderr, "Please use -w option to write default values\n");
-		return -1;
-	}
-
-	// fprintf(stderr, "Chip type %d ftdi_eeprom_size: %d\n", ftdic->type, value);
-	if (ftdic->type == TYPE_R)
-		eeprom_size = 0xa0;
-	else
-		eeprom_size = value;
-	ftdi_get_eeprom_buf(ftdic, buf, eeprom_size);
-
-	memcpy(data_buf, &buf[startaddr], data_size);
-
-	return 0;
+	memcpy(sn_buf, serial, FTDI_EEPROM_SN_LEN);
+	memcpy(data_buf, buf + startaddr, data_size);
 #endif
+	return 0;
 }

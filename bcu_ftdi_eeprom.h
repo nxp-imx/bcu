@@ -33,9 +33,10 @@
 
 #include "chip.h"
 
-#define BCU_FTDI_EEPROM_UAREA_SADDR (0x1A)
+#define BCU_FTDI_EEPROM_UAREA_SADDR FTDI_EEPROM_UAREA_START
 #define BCU_FTDI_EEPROM_USE_LEN (10)
-#define BCU_FTDI_EEPROM_SN_LEN (7)
+#define BCU_FTDI_EEPROM_SN_LEN FTDI_EEPROM_SN_LEN
+#define BCU_EEPROM_MODEL_MISMATCH (-12)
 
 enum ftdi_eeprom_field {
 	ftdi_eeprom_config_flag,
@@ -82,7 +83,7 @@ int bcu_ftdi_eeprom_erase(struct eeprom_device* eeprom);
 int bcu_ftdi_eeprom_read(struct eeprom_device* eeprom, unsigned int read_idx, void* read_buf);
 int bcu_ftdi_eeprom_print(struct eeprom_device* eeprom);
 int bcu_ftdi_eeprom_write(struct eeprom_device* eeprom, unsigned int write_idx, void* write_buf);
-int bcu_ftdi_eeprom_write_default(struct eeprom_device* eeprom, struct ftdi_eeprom_user_area* ua_data);
+int bcu_ftdi_eeprom_write_default(struct eeprom_device* eeprom, const struct ftdi_eeprom_user_area* ua_data);
 int bcu_ftdi_eeprom_update_usr_sn(struct eeprom_device* eeprom, unsigned short ua_sn);
 int bcu_ftdi_eeprom_update_ftdi_sn(struct eeprom_device* eeprom, unsigned char* ftdi_sn);
 int bcu_ftdi_eeprom_update_board_rev(struct eeprom_device* eeprom, unsigned char* ua_sn);
