@@ -964,6 +964,80 @@ static void test_sample_alternate_group_validation(void)
 	}
 }
 
+static void expect_csv_line(FILE *file, const char *expected)
+{
+	char line[256];
+
+	assert(fgets(line, sizeof(line), file));
+	assert(strcmp(line, expected) == 0);
+}
+
+static void test_sample_csv(void)
+{
+	struct mapping mappings[] = {
+		{"late", power, "", UCHAR_MAX},
+		{"hidden", power, "", 0},
+		{"not_a_rail", gpio, "", 1},
+		{"early", power, "", 7},
+		{NULL, 0, NULL, 0},
+	};
+	struct board_info board = {.mappings = mappings};
+	struct options_setting setting = {.temperature = 1, .dump_statistics = 1, .use_rms = 1};
+	struct sample_core core = {.setting = &setting, .board = &board, .num_of_groups = 1, .start = 1};
+	int terminated = GV_MONITOR_TERMINATED;
+	uint64_t time = mock_clock;
+	FILE *file = tmpfile();
+
+	assert(file);
+	sample_build_show_order(&core);
+	strcpy(core.groups[0].name, "CPU,\"clusters\"");
+	core.groups[0].sum = 5.5;
+	core.groups[0].avg = 6.0;
+	core.groups[0].max = 7.0;
+	core.groups[0].min = 5.0;
+	core.degrees = 24.5f;
+	core.vnow[3] = 5.0;
+	core.cnow_fwrite[3] = 1.0;
+	core.pnow_fwrite[3] = 5.0;
+	core.stats[3] = (struct rail_stats){.vavg = 5, .vmin = 4, .vmax = 6, .cavg = 1, .cmin = 0.5, .cmax = 1.5};
+	core.vnow[0] = 2.0;
+	core.cnow_fwrite[0] = 0.25;
+	core.pnow_fwrite[0] = 0.5;
+	core.range_level[0] = RAIL_RANGE_UA;
+	core.stats[0] = (struct rail_stats){.vavg = 2, .vmin = 1, .vmax = 3, .cavg = 250, .cmin = 100, .cmax = 400};
+	mock_clock = 3000;
+	GV_MONITOR_TERMINATED = 1;
+
+	sample_dump_header(&core, file);
+	sample_dump_row(&core, file);
+	sample_dump_summary(&core, file);
+	rewind(file);
+	expect_csv_line(file, "time(ms),early voltage(V),early current(mA),late voltage(V),"
+			      "late current(mA),\"CPU,\"\"clusters\"\" Power(mW)\",Temperature (°C)\n");
+	expect_csv_line(file, "2,5.000000,1.000000,2.000000,0.250000,5.500000,24.500\n");
+	expect_csv_line(file, "AVG(RMS for current),5.000000,1.000000,2.000000,0.250000,6.000000,\n");
+	expect_csv_line(file, "MAX,6.000000,1.500000,3.000000,0.400000,7.000000,\n");
+	expect_csv_line(file, "MIN,4.000000,0.500000,1.000000,0.100000,5.000000,\n");
+	assert(fgetc(file) == EOF);
+	assert(fclose(file) == 0);
+
+	file = tmpfile();
+	assert(file);
+	setting.pmt = 1;
+	setting.temperature = 0;
+	sample_dump_header(&core, file);
+	sample_dump_row(&core, file);
+	sample_dump_summary(&core, file);
+	rewind(file);
+	expect_csv_line(file, "time(ms),early voltage(V),early current(mA),early power(mW),late voltage(V),"
+			      "late current(mA),late power(mW),\"CPU,\"\"clusters\"\" Power(mW)\"\n");
+	expect_csv_line(file, "2,5.000000,1.000000,5.000000,2.000000,0.250000,0.500000,5.500000\n");
+	assert(fgetc(file) == EOF);
+	assert(fclose(file) == 0);
+	mock_clock = time;
+	GV_MONITOR_TERMINATED = terminated;
+}
+
 static void test_sample_capture(void)
 {
 	struct mapping mappings[] = {
@@ -1060,6 +1134,7 @@ int main(void)
 	test_rail_stats();
 	test_sample_plan_on_all_boards();
 	test_sample_alternate_group_validation();
+	test_sample_csv();
 	test_sample_capture();
 	test_i2c_transactions();
 	test_port_open();

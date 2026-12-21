@@ -1606,6 +1606,8 @@ struct sample_core {
 	struct board_info *board;
 	int n;
 	int showid_index[MAX_SHOW_ID];
+	int dump_rails[MAX_NUMBER_OF_MAPPING];
+	int num_dump_rails;
 	int num_of_groups;
 	struct group groups[MAX_NUMBER_OF_GROUP];
 	struct rail_stats stats[MAX_NUMBER_OF_MAPPING];
@@ -2045,6 +2047,18 @@ static int sample_configure_pacs(struct sample_core *core)
 	return 0;
 }
 
+static void sample_build_show_order(struct sample_core *core)
+{
+	build_power_index_table(core->board, core->showid_index);
+	core->num_dump_rails = 0;
+	for (int id = 1; id < MAX_SHOW_ID; id++) {
+		int rail = core->showid_index[id];
+
+		if (rail >= 0)
+			core->dump_rails[core->num_dump_rails++] = rail;
+	}
+}
+
 static int sample_core_init(struct sample_core *core,
 			    struct options_setting *setting,
 			    struct board_info *board)
@@ -2053,7 +2067,7 @@ static int sample_core_init(struct sample_core *core,
 	core->setting = setting;
 	core->board = board;
 	get_msecond(&core->start);
-	build_power_index_table(board, core->showid_index);
+	sample_build_show_order(core);
 
 	for (int i = 0; i < MAX_NUMBER_OF_MAPPING; i++) {
 		rail_stats_init(&core->stats[i]);
@@ -2206,130 +2220,105 @@ static int sample_toggle_range(struct sample_core *core, int rail_index)
 	return 0;
 }
 
+static void sample_dump_label(FILE *fptr, const char *name, const char *unit)
+{
+	fputc(',', fptr);
+	if (!strpbrk(name, ",\"\r\n")) {
+		fprintf(fptr, "%s%s", name, unit);
+		return;
+	}
+
+	fputc('"', fptr);
+	for (; *name; name++) {
+		if (*name == '"')
+			fputc('"', fptr);
+		fputc(*name, fptr);
+	}
+	fputs(unit, fptr);
+	fputc('"', fptr);
+}
+
 static void sample_dump_header(struct sample_core *core, FILE *fptr)
 {
-	struct board_info *board = core->board;
-	struct options_setting *setting = core->setting;
-	int i = 1, index_n;
+	fputs("time(ms)", fptr);
+	for (int i = 0; i < core->num_dump_rails; i++) {
+		const char *name = core->board->mappings[core->dump_rails[i]].name;
 
-	fprintf(fptr, "time(ms)");
-	index_n = lookup_power_index(core->showid_index, i);
-	while (index_n != -1) {
-		if (board->mappings[index_n].type == power &&
-		    board->mappings[index_n].initinfo != 0) {
-			if (!setting->pmt)
-				fprintf(fptr, ",%s voltage(V),%s current(mA)",
-					board->mappings[index_n].name,
-					board->mappings[index_n].name);
-			else
-				fprintf(fptr, ",%s voltage(V),%s current(mA),%s power(mW)",
-					board->mappings[index_n].name,
-					board->mappings[index_n].name,
-					board->mappings[index_n].name);
-		}
-		i++;
-		index_n = lookup_power_index(core->showid_index, i);
+		sample_dump_label(fptr, name, " voltage(V)");
+		sample_dump_label(fptr, name, " current(mA)");
+		if (core->setting->pmt)
+			sample_dump_label(fptr, name, " power(mW)");
 	}
 	for (int k = 0; k < core->num_of_groups; k++)
-		fprintf(fptr, ",%s Power(mW)", board->power_groups[k].group_name);
-	if (setting->temperature)
-		fprintf(fptr, ",Temperature (°C)");
-	fprintf(fptr, "\n");
+		sample_dump_label(fptr, core->groups[k].name, " Power(mW)");
+	if (core->setting->temperature)
+		fputs(",Temperature (°C)", fptr);
+	fputc('\n', fptr);
 }
 
 static void sample_dump_row(struct sample_core *core, FILE *fptr)
 {
-	struct board_info *board = core->board;
-	struct options_setting *setting = core->setting;
 	unsigned long now;
 
 	get_msecond(&now);
-	fprintf(fptr, "%ld", (long)now - (long)core->start);
-	for (int m = 0; m < core->n + 1; m++) {
-		int k = lookup_power_index(core->showid_index, m);
-		if (k < 0)
-			continue;
-		if (board->mappings[k].initinfo != 0) {
-			if (!setting->pmt)
-				fprintf(fptr, ",%lf,%lf", core->vnow[k],
-					core->cnow_fwrite[k]);
-			else
-				fprintf(fptr, ",%lf,%lf,%lf", core->vnow[k],
-					core->cnow_fwrite[k],
-					core->pnow_fwrite[k]);
-		}
+	fprintf(fptr, "%lu", now - core->start);
+	for (int i = 0; i < core->num_dump_rails; i++) {
+		int k = core->dump_rails[i];
+
+		fprintf(fptr, ",%lf,%lf", core->vnow[k], core->cnow_fwrite[k]);
+		if (core->setting->pmt)
+			fprintf(fptr, ",%lf", core->pnow_fwrite[k]);
 	}
 	for (int k = 0; k < core->num_of_groups; k++)
 		fprintf(fptr, ",%lf", core->groups[k].sum);
-	if (setting->temperature)
+	if (core->setting->temperature)
 		fprintf(fptr, ",%.3f", core->degrees);
-	fprintf(fptr, "\n");
+	fputc('\n', fptr);
+}
+
+enum sample_summary_stat {
+	SAMPLE_AVG,
+	SAMPLE_MAX,
+	SAMPLE_MIN,
+};
+
+static void sample_dump_summary_row(struct sample_core *core, FILE *fptr,
+				    enum sample_summary_stat stat)
+{
+	const char *const labels[] = {
+		core->setting->use_rms ? "AVG(RMS for current)" : "AVG", "MAX", "MIN",
+	};
+
+	fputs(labels[stat], fptr);
+	for (int i = 0; i < core->num_dump_rails; i++) {
+		int k = core->dump_rails[i];
+		const struct rail_stats *stats = &core->stats[k];
+		const double voltage[] = {stats->vavg, stats->vmax, stats->vmin};
+		const double current[] = {stats->cavg, stats->cmax, stats->cmin};
+		double scale = (core->range_level[k] & 0x0f) == RAIL_RANGE_UA ? 1000.0 : 1.0;
+
+		fprintf(fptr, ",%lf,%lf", voltage[stat], current[stat] / scale);
+	}
+	for (int k = 0; k < core->num_of_groups; k++) {
+		const struct group *group = &core->groups[k];
+		const double power[] = {group->avg, group->max, group->min};
+
+		fprintf(fptr, ",%lf", power[stat]);
+	}
+	/* Temperature is a per-frame reading, with no accumulated statistics. */
+	if (core->setting->temperature)
+		fputc(',', fptr);
+	fputc('\n', fptr);
 }
 
 static void sample_dump_summary(struct sample_core *core, FILE *fptr)
 {
-	struct board_info *board = core->board;
-	struct options_setting *setting = core->setting;
-
-	if (!(GV_MONITOR_TERMINATED && setting->dump_statistics && !setting->pmt))
+	if (!(GV_MONITOR_TERMINATED && core->setting->dump_statistics && !core->setting->pmt))
 		return;
 
-	fprintf(fptr, "AVG%s", setting->use_rms ? "(RMS for current)" : "");
-	for (int m = 0; m < core->n + 1; m++) {
-		int k = lookup_power_index(core->showid_index, m);
-		if (k < 0)
-			continue;
-		if (board->mappings[k].initinfo != 0) {
-			if (!setting->pmt)
-				fprintf(fptr, ",%lf,%lf", core->stats[k].vavg,
-					core->stats[k].cavg);
-			else
-				fprintf(fptr, ",%lf,%lf,%lf", core->stats[k].vavg,
-					core->stats[k].cavg,
-					core->stats[k].pavg);
-		}
-	}
-	for (int k = 0; k < core->num_of_groups; k++)
-		fprintf(fptr, ",%lf", core->groups[k].avg);
-	fprintf(fptr, "\n");
-
-	fprintf(fptr, "MAX");
-	for (int m = 0; m < core->n + 1; m++) {
-		int k = lookup_power_index(core->showid_index, m);
-		if (k < 0)
-			continue;
-		if (board->mappings[k].initinfo != 0) {
-			if (!setting->pmt)
-				fprintf(fptr, ",%lf,%lf", core->stats[k].vmax,
-					core->stats[k].cmax);
-			else
-				fprintf(fptr, ",%lf,%lf,%lf", core->stats[k].vmax,
-					core->stats[k].cmax,
-					core->stats[k].pmax);
-		}
-	}
-	for (int k = 0; k < core->num_of_groups; k++)
-		fprintf(fptr, ",%lf", core->groups[k].max);
-	fprintf(fptr, "\n");
-
-	fprintf(fptr, "MIN");
-	for (int m = 0; m < core->n + 1; m++) {
-		int k = lookup_power_index(core->showid_index, m);
-		if (k < 0)
-			continue;
-		if (board->mappings[k].initinfo != 0) {
-			if (!setting->pmt)
-				fprintf(fptr, ",%lf,%lf", core->stats[k].vmin,
-					core->stats[k].cmin);
-			else
-				fprintf(fptr, ",%lf,%lf,%lf", core->stats[k].vmin,
-					core->stats[k].cmin,
-					core->stats[k].pmin);
-		}
-	}
-	for (int k = 0; k < core->num_of_groups; k++)
-		fprintf(fptr, ",%lf", core->groups[k].min);
-	fprintf(fptr, "\n");
+	sample_dump_summary_row(core, fptr, SAMPLE_AVG);
+	sample_dump_summary_row(core, fptr, SAMPLE_MAX);
+	sample_dump_summary_row(core, fptr, SAMPLE_MIN);
 }
 
 static int monitor(struct options_setting* setting)
@@ -2828,8 +2817,6 @@ static int monitor(struct options_setting* setting)
 					core.groups[k].avg_data_size = 0;
 				}
 				get_msecond(&avgstart);
-				if (setting->dump == 1 && !setting->pmt)
-					fprintf(fptr, "HOT-KEY %d PRESSED: Reset AVG value\n", hotkey_index);
 				break;
 			case 2:
 				for (int k = 0; k < core.n; k++)
@@ -2847,8 +2834,6 @@ static int monitor(struct options_setting* setting)
 					core.groups[k].min = 99999;
 				}
 				get_msecond(&maxminstart);
-				if (setting->dump == 1 && !setting->pmt)
-					fprintf(fptr, "HOT-KEY %d PRESSED: Reset MAXMIN value\n", hotkey_index);
 				break;
 			case 3:
 				for (int k = 0; k < core.n; k++)
@@ -2872,8 +2857,6 @@ static int monitor(struct options_setting* setting)
 					core.groups[k].min = 99999;
 				}
 				get_msecond(&maxminstart);
-				if (setting->dump == 1 && !setting->pmt)
-					fprintf(fptr, "HOT-KEY %d PRESSED: Reset AVG and MAXMIN value\n", hotkey_index);
 				avgstart = maxminstart;
 				break;
 			case 4:
@@ -2896,8 +2879,6 @@ static int monitor(struct options_setting* setting)
 				{
 					printf("Will boot from BOOT SWITCH, input=0x%x%s\n", input_num, g_vt_clear_line);
 					setting->boot_mode_hex = -1;
-					if (setting->dump == 1 && !setting->pmt)
-						fprintf(fptr, "HOT-KEY %d PRESSED: Reset the board from BOOT SWITCH\n", hotkey_index);
 				}
 				else
 				{
@@ -2912,8 +2893,6 @@ static int monitor(struct options_setting* setting)
 							setting->boot_config_hex[i] = config->boot_config_hex[i];
 						break;
 					}
-					if (setting->dump == 1 && !setting->pmt)
-						fprintf(fptr, "HOT-KEY %d PRESSED: Reset the board from %s\n", hotkey_index, name);
 				}
 
 				sample_release_path(&core);
@@ -2952,8 +2931,6 @@ static int monitor(struct options_setting* setting)
 				sample_release_path(&core);
 				if (onoff(setting, 500, DONT_INIT))
 					goto err_out;
-				if (setting->dump == 1 && !setting->pmt)
-					fprintf(fptr, "HOT-KEY %d PRESSED: Resume the board\n", hotkey_index);
 				break;
 			default:
 				break;
