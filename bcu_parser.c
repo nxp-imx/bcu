@@ -501,6 +501,31 @@ static int parse_refresh_ms(const char *text, int *refresh)
 	return 0;
 }
 
+static int parse_ptc_temperature(const char *text, float *temperature)
+{
+	char *end;
+	long value;
+
+	if (!text)
+		return -1;
+	errno = 0;
+	value = strtol(text, &end, 10);
+	if (end == text || errno == ERANGE || value < INT_MIN || value > INT_MAX)
+		return -1;
+	/* Keep the CLI's existing whole-degree interpretation. */
+	if (*end == '.') {
+		end++;
+		while (isdigit((unsigned char)*end))
+			end++;
+	}
+	while (isspace((unsigned char)*end))
+		end++;
+	if (*end)
+		return -1;
+	*temperature = value;
+	return 0;
+}
+
 int parse_board_id_options(int argc, char** argv, struct options_setting* setting)
 {
 	//find if the board model is specified first,
@@ -819,9 +844,12 @@ int parse_options(char* cmd, int argc, char** argv, struct options_setting* sett
 		{
 			//do nothing
 		}
-		else if (strncmp(argv[i], "-ptc_temp=", 6) == 0 && strlen(argv[i]) > 6)
+		else if (strncmp(argv[i], "-ptc_temp=", sizeof("-ptc_temp=") - 1) == 0)
 		{
-			setting->ptc_temp = atoi(input);
+			if (parse_ptc_temperature(input, &setting->ptc_temp)) {
+				fprintf(stderr, "Invalid -ptc_temp: expected a decimal temperature\n");
+				return -1;
+			}
 			printf("CPU Current Temp is %f Celsius.\n", setting->ptc_temp);
 		}
 		else if (strncmp(argv[i], "-ptc_onoff=", 11) == 0)

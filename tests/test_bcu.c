@@ -636,6 +636,28 @@ static void test_timing_options(void)
 	assert(parse_options(argv[1], 3, argv, &setting) == 0 && setting.refreshms == 80);
 }
 
+static void test_ptc_temperature_option(void)
+{
+	struct options_setting setting = {0};
+	char *argv[] = {"bcu", "ptc_set_curr_temp", NULL, NULL};
+	char *const invalid[] = {
+		"-ptc_temp", "-ptc_target=25", "-ptc_temp=", "-ptc_temp=nan",
+		"-ptc_temp=99999999999999999999999", "-ptc_temp=25C",
+	};
+
+	set_options_default(&setting);
+	strcpy(setting.board, "imx943obx");
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		argv[2] = invalid[i];
+		assert(parse_options(argv[1], 3, argv, &setting) < 0);
+		assert(setting.ptc_temp == -100);
+	}
+	argv[2] = "-ptc_temp=25";
+	assert(parse_options(argv[1], 3, argv, &setting) == 0 && setting.ptc_temp == 25);
+	argv[2] = "-ptc_temp=25.5";
+	assert(parse_options(argv[1], 3, argv, &setting) == 0 && setting.ptc_temp == 25);
+}
+
 static void test_boot_request_limits(void)
 {
 	struct options_setting setting = {0};
@@ -1932,6 +1954,7 @@ int main(void)
 	test_custom_boot_config();
 	test_boot_numeric_options();
 	test_timing_options();
+	test_ptc_temperature_option();
 	test_boot_request_limits();
 	test_monitor_boot_input();
 	test_monitor_reset_options();
