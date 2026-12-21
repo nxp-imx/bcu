@@ -334,273 +334,165 @@ void free_gpio(struct gpio_device* gpio)
 	return;
 }
 
-static void ptc_set_target_temperature(struct options_setting *setting)
+static void *open_sensor(struct options_setting *setting, char *name)
 {
-	setting->no_release_pins = 1;
 	struct board_info *board = get_board(setting->board);
-	if (board == NULL)
-		return;
-	void *head = NULL;
-	void *end_point;
 	char path[MAX_PATH_LENGTH];
-	if (strlen(setting->path) == 0)
-	{
-		if (get_path(path, "ptc", board) == -1)
-		{
-			printf("temperature: failed to find temperature path\n");
-			return;
-		}
-		end_point = build_device_linkedlist_forward(&head, path);
-	}
-	else
-	{
-		end_point = build_device_linkedlist_forward(&head, setting->path);
-	}
-	if (end_point == NULL)
-	{
-		printf("temperature: error building device linked list\n");
-		return;
-	}
-	struct ptc_device *ptc = end_point;
-	unsigned char data_buffer[2] = {0};
-	if (setting->ptc_temp != -100)
-	{
-		float degree = 0;
-		unsigned short temperature = setting->ptc_temp * 100;
-		////////////////////////////////////////////////
-		data_buffer[1] = (char)(temperature >> 8);
-		data_buffer[0] = (char)temperature;
-		ptc->ptc_write(ptc, data_buffer, 0x00, 2); // set target temperature
-		degree = ptc->ptc_read(ptc, 0x00) / 100.0;
-		if (setting->ptc_temp != degree)
-		{
-			printf("Temperature cannot be set!\n");
-			exit(-1);
-		}
-		else
-		{
-			printf("Temperature was set to %.3f Celsius.\n", degree);
-		}
-	}
-	////////////////////////////////////////////////
-	if (setting->ptc_sensor != -1)
-	{
-		data_buffer[1] = (char)(setting->ptc_sensor >> 8);
-		data_buffer[0] = (char)setting->ptc_sensor;
+	void *head = NULL, *sensor;
 
-		ptc->ptc_write(ptc, data_buffer, 0x02, 2); // chose which sensor will be used in PID loop
-	}
-	////////////////////////////////////////////////
-	if (setting->ptc_onoff != -1)
-	{
-		if (setting->ptc_onoff == 1)
-		{
-			data_buffer[1] = 0;
-			data_buffer[0] = 1;
-			printf("PTC is power on!\n");
+	setting->no_release_pins = 1;
+	if (!board)
+		return NULL;
+	if (setting->path[0]) {
+		sensor = build_device_linkedlist_forward(&head, setting->path);
+	} else {
+		if (get_path(path, name, board) < 0) {
+			fprintf(stderr, "Could not find the %s path\n", name);
+			return NULL;
 		}
-		else
-		{
-			data_buffer[1] = 0;
-			data_buffer[0] = 0;
-			printf("PTC is power off!\n");
-		}
-		ptc->ptc_write(ptc, data_buffer, 0x03, 2); // activate the PID loop
+		sensor = build_device_linkedlist_forward(&head, path);
 	}
-	free_device_linkedlist_backward(end_point);
+	if (!sensor)
+		fprintf(stderr, "Could not open the %s path\n", name);
+	return sensor;
 }
 
-static void ptc_set_current_temperature(struct options_setting *setting)
+static int ptc_encode_temperature(float degrees, unsigned short *value)
 {
-	setting->no_release_pins = 1;
-	struct board_info *board = get_board(setting->board);
-	if (board == NULL)
-		return;
-	void *head = NULL;
-	void *end_point;
-	char path[MAX_PATH_LENGTH];
-	if (strlen(setting->path) == 0)
-	{
-		if (get_path(path, "ptc", board) == -1)
-		{
-			printf("temperature: failed to find temperature path\n");
-			return;
-		}
-		end_point = build_device_linkedlist_forward(&head, path);
+	float hundredths = roundf(degrees * 100.0f);
+
+	if (!isfinite(hundredths) || hundredths < 0 || hundredths > UINT16_MAX) {
+		fprintf(stderr, "Temperature is outside the PTC register range\n");
+		return -1;
 	}
-	else
-	{
-		end_point = build_device_linkedlist_forward(&head, setting->path);
-	}
-	if (end_point == NULL)
-	{
-		printf("temperature: error building device linked list\n");
-		return;
-	}
-	struct ptc_device *ptc = end_point;
-	unsigned char data_buffer[2] = {0};
-	unsigned short temperature = setting->ptc_temp * 100;
-	////////////////////////////////////////////////
-	data_buffer[1] = (char)(temperature >> 8);
-	data_buffer[0] = (char)temperature;
-	ptc->ptc_write(ptc, data_buffer, 0x01, 2); // set current temperature
-	free_device_linkedlist_backward(end_point);
+	*value = (unsigned short)hundredths;
+	return 0;
 }
 
-static void ptc_get_temperature(struct options_setting *setting) //
+static int ptc_write_value(struct ptc_device *ptc, unsigned int reg, unsigned short value)
 {
-	setting->no_release_pins = 1;
-	struct board_info *board = get_board(setting->board);
-	if (board == NULL)
-		return;
-	void *head = NULL;
-	void *end_point;
-	char path[MAX_PATH_LENGTH];
-	if (strlen(setting->path) == 0)
-	{
-		if (get_path(path, "ptc", board) == -1)
-		{
-			printf("temperature: failed to find temperature path\n");
-			return;
-		}
-		end_point = build_device_linkedlist_forward(&head, path);
-	}
-	else
-	{
-		end_point = build_device_linkedlist_forward(&head, setting->path);
-	}
-	if (end_point == NULL)
-	{
-		printf("temperature: error building device linked list\n");
-		return;
-	}
-	struct ptc_device *ptc = end_point;
-	float degree = 0;
-	degree = ptc->ptc_read(ptc, 0x01) / 100;
-	printf("PTC Temperature is %.3f Celsius.\n", degree);
-	free_device_linkedlist_backward(end_point);
+	unsigned char data[] = {value & 0xff, value >> 8};
+
+	return ptc->ptc_write(ptc, data, reg, sizeof(data)) ? -1 : 0;
 }
 
-static void ptc_get_is_stable(struct options_setting *setting) //
+static int ptc_set_target_temperature(struct options_setting *setting)
 {
-	setting->no_release_pins = 1;
-	struct board_info *board = get_board(setting->board);
-	if (board == NULL)
-		return;
-	void *head = NULL;
-	void *end_point;
-	char path[MAX_PATH_LENGTH];
-	if (strlen(setting->path) == 0)
-	{
-		if (get_path(path, "ptc", board) == -1)
-		{
-			printf("temperature: failed to find temperature path\n");
-			return;
-		}
-		end_point = build_device_linkedlist_forward(&head, path);
+	struct ptc_device *ptc = open_sensor(setting, "ptc");
+	int status = -1;
+
+	if (!ptc)
+		return -1;
+	if (setting->ptc_temp != -100) {
+		unsigned short temperature;
+
+		if (ptc_encode_temperature(setting->ptc_temp, &temperature) ||
+		    ptc_write_value(ptc, 0x00, temperature) ||
+		    ptc->ptc_read(ptc, 0x00) != temperature)
+			goto out;
+		printf("Temperature was set to %.3f Celsius.\n", temperature / 100.0);
 	}
-	else
-	{
-		end_point = build_device_linkedlist_forward(&head, setting->path);
+	if (setting->ptc_sensor != -1) {
+		if (setting->ptc_sensor < 0 || setting->ptc_sensor > UINT16_MAX ||
+		    ptc_write_value(ptc, 0x02, setting->ptc_sensor))
+			goto out;
 	}
-	if (end_point == NULL)
-	{
-		printf("temperature: error building device linked list\n");
-		return;
+	if (setting->ptc_onoff != -1) {
+		if (ptc_write_value(ptc, 0x03, setting->ptc_onoff == 1))
+			goto out;
+		printf("PTC is power %s!\n", setting->ptc_onoff == 1 ? "on" : "off");
 	}
-	struct ptc_device *ptc = end_point;
-	unsigned short is_stable = 0;
-	is_stable = ptc->ptc_read(ptc, 0x04);
-	if (is_stable == 1)
-	{
-		printf("PTC is stable!\r\n");
-	}
-	else
-	{
-		printf("PTC is not stable!\r\n");
-	}
-	free_device_linkedlist_backward(end_point);
+	status = 0;
+out:
+	if (status)
+		fprintf(stderr, "Could not configure PTC\n");
+	free_device_linkedlist_backward(&ptc->device);
+	return status;
 }
 
-static void ptc_get_is_enable(struct options_setting *setting) //
+static int ptc_set_current_temperature(struct options_setting *setting)
 {
-	setting->no_release_pins = 1;
-	struct board_info *board = get_board(setting->board);
-	if (board == NULL)
-		return;
-	void *head = NULL;
-	void *end_point;
-	char path[MAX_PATH_LENGTH];
-	if (strlen(setting->path) == 0)
-	{
-		if (get_path(path, "ptc", board) == -1)
-		{
-			printf("temperature: failed to find temperature path\n");
-			return;
-		}
-		end_point = build_device_linkedlist_forward(&head, path);
-	}
-	else
-	{
-		end_point = build_device_linkedlist_forward(&head, setting->path);
-	}
-	if (end_point == NULL)
-	{
-		printf("temperature: error building device linked list\n");
-		return;
-	}
-	struct ptc_device *ptc = end_point;
-	unsigned short is_stable = 0;
-	is_stable = ptc->ptc_read(ptc, 0x03);
-	if (is_stable == 1)
-	{
-		printf("PTC is enable!\r\n");
-	}
-	else
-	{
-		printf("PTC is disable!\r\n");
-	}
-	free_device_linkedlist_backward(end_point);
+	unsigned short temperature;
+	struct ptc_device *ptc;
+	int status;
+
+	if (ptc_encode_temperature(setting->ptc_temp, &temperature))
+		return -1;
+	ptc = open_sensor(setting, "ptc");
+	if (!ptc)
+		return -1;
+	status = ptc_write_value(ptc, 0x01, temperature);
+	free_device_linkedlist_backward(&ptc->device);
+	return status;
 }
 
-static void get_temp(struct options_setting* setting)//
+static int ptc_read_value(struct options_setting *setting, unsigned int reg, float *value)
 {
-	setting->no_release_pins = 1;
-	struct board_info* board = get_board(setting->board);
-	if (board == NULL)
-		return;
-	void* head = NULL;
-	void* end_point;
-	char path[MAX_PATH_LENGTH];
+	struct ptc_device *ptc = open_sensor(setting, "ptc");
+	float result;
 
-	if (strlen(setting->path) == 0)
-	{
-		if (get_path(path, "temp", board) == -1) {
-			printf("temperature: failed to find temperature path\n"); return;
-		}
-		end_point = build_device_linkedlist_forward(&head, path);
+	if (!ptc)
+		return -1;
+	result = ptc->ptc_read(ptc, reg);
+	free_device_linkedlist_backward(&ptc->device);
+	if (!isfinite(result) || result < 0) {
+		fprintf(stderr, "Could not read PTC register 0x%x\n", reg);
+		return -1;
 	}
-	else
-	{
-		end_point = build_device_linkedlist_forward(&head, setting->path);
+	*value = result;
+	return 0;
+}
+
+static int ptc_get_temperature(struct options_setting *setting)
+{
+	float value;
+
+	if (ptc_read_value(setting, 0x01, &value))
+		return -1;
+	printf("PTC Temperature is %.3f Celsius.\n", value / 100.0);
+	return 0;
+}
+
+static int ptc_get_is_stable(struct options_setting *setting)
+{
+	float value;
+
+	if (ptc_read_value(setting, 0x04, &value))
+		return -1;
+	printf("PTC is %sstable!\r\n", value == 1 ? "" : "not ");
+	return 0;
+}
+
+static int ptc_get_is_enable(struct options_setting *setting)
+{
+	float value;
+
+	if (ptc_read_value(setting, 0x03, &value))
+		return -1;
+	printf("PTC is %s!\r\n", value == 1 ? "enable" : "disable");
+	return 0;
+}
+
+static int get_temp(struct options_setting *setting)
+{
+	struct temp_device *temp = open_sensor(setting, "temp");
+	float degrees = NAN;
+	int status;
+
+	if (!temp)
+		return -1;
+	status = temp->temp_enable(temp, 1);
+	if (!status) {
+		degrees = temp->temp_read(temp);
+		status = temp->temp_enable(temp, 0);
 	}
-
-	if (end_point == NULL)
-	{
-		printf("temperature: error building device linked list\n");
-		return;
+	free_device_linkedlist_backward(&temp->device);
+	if (status || !isfinite(degrees)) {
+		fprintf(stderr, "Could not read temperature\n");
+		return -1;
 	}
-
-	struct temp_device* temp = end_point;
-	float degrees = 0;
-
-	temp->temp_enable(temp, 1);
-	degrees = temp->temp_read(temp);
-	temp->temp_enable(temp, 0);
-
 	printf("Temperature is %.3f Celsius.\n", degrees);
-
-	free_device_linkedlist_backward(end_point);
+	return 0;
 }
 
 static void set_gpio(struct options_setting* setting)
@@ -2341,6 +2233,19 @@ static int sample_core_read(struct sample_core *core)
 		}
 	}
 
+	if (core->temp_path) {
+		struct temp_device *temp = sample_select_path(core, core->temp_path);
+
+		if (!temp) {
+			return -1;
+		}
+		core->degrees = temp->temp_read(temp);
+		if (!isfinite(core->degrees)) {
+			fprintf(stderr, "monitor: could not read temperature\n");
+			return -1;
+		}
+	}
+
 	for (int r = 0; r < core->num_active_rails; r++) {
 		int i = core->active_rails[r];
 		int range = core->sr_level[i] == 0;
@@ -2393,15 +2298,6 @@ static int sample_core_read(struct sample_core *core)
 			 core->groups[k].sum) /
 			(core->groups[k].avg_data_size + 1);
 		core->groups[k].avg_data_size++;
-	}
-
-	if (core->temp_path) {
-		struct temp_device *temp = sample_select_path(core, core->temp_path);
-
-		if (!temp) {
-			return -1;
-		}
-		core->degrees = temp->temp_read(temp);
 	}
 
 	return 0;

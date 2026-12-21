@@ -313,6 +313,7 @@ static void test_muxes(struct i2c_device *bus)
 static struct {
 	int steps, fail_at, stops, stop_status, reads, writes;
 } at24_io;
+static int legacy_type = I2C_TYPE_AT24;
 
 static int at24_start(void *bus)
 {
@@ -330,7 +331,7 @@ static int at24_stop(void *bus)
 static int at24_write(void *bus, unsigned char data, int type)
 {
 	(void)data;
-	assert(type == I2C_TYPE_AT24);
+	assert(type == legacy_type);
 	at24_io.writes++;
 	return at24_start(bus);
 }
@@ -339,7 +340,7 @@ static int at24_read(void *bus, unsigned char *data, int nack, int type)
 {
 	int status = at24_start(bus);
 
-	assert(type == I2C_TYPE_AT24 && nack == (at24_io.reads != 0));
+	assert(type == legacy_type && nack == (legacy_type == I2C_TYPE_GPIO || at24_io.reads != 0));
 	at24_io.reads++;
 	if (!status)
 		*data = 0x55;
@@ -377,6 +378,28 @@ static void test_at24_errors(void)
 	assert(at24cxx_write(at24, data, 7, sizeof(data), NULL) == 0);
 	assert(at24_io.stops == 2 && at24_io.writes == 6);
 	free(at24);
+}
+
+static void test_expander_errors(void)
+{
+	struct i2c_device bus = {
+		.i2c_start = at24_start, .i2c_stop = at24_stop,
+		.i2c_write = at24_write, .i2c_read = at24_read,
+	};
+	unsigned char data = 0;
+
+	legacy_type = I2C_TYPE_GPIO;
+	for (int i = 1; i <= 6; i++) {
+		memset(&at24_io, 0, sizeof(at24_io));
+		at24_io.fail_at = i;
+		assert(gpio_expander_read_reg(&bus, 0x20, 1, &data) < 0);
+		assert(at24_io.steps == i && at24_io.stops == 1);
+	}
+	memset(&at24_io, 0, sizeof(at24_io));
+	at24_io.fail_at = 3;
+	assert(gpio_expander_write_reg(&bus, 0x20, 1, data) < 0);
+	assert(at24_io.steps == 3 && at24_io.stops == 1);
+	legacy_type = I2C_TYPE_AT24;
 }
 
 void test_i2c_transactions(void)
@@ -436,5 +459,6 @@ void test_i2c_transactions(void)
 
 	test_muxes(&bus.i2c_device);
 	test_at24_errors();
+	test_expander_errors();
 	free(pac);
 }

@@ -34,6 +34,7 @@ static const char *const mock_ids[] = {"1-2.1", "1-2.2"};
 static uint64_t mock_clock, mock_sleep;
 static int mock_path_changes, mock_io_us, mock_read_fail;
 static int mock_refreshes, mock_reads, mock_temp_reads, mock_gpio_reads;
+static int mock_temp_fail;
 static int mock_sr_level, mock_srd_level;
 static const char *mock_path;
 
@@ -100,7 +101,7 @@ static float mock_sample_temp_read(void *temp)
 	(void)temp;
 	assert(strcmp(mock_path, "/mock-temp") == 0);
 	mock_temp_reads++;
-	return 24.5f;
+	return mock_temp_fail ? NAN : 24.5f;
 }
 
 static struct mock_sample_bus mock_buses[] = {
@@ -815,6 +816,9 @@ static void test_sample_capture(void)
 	assert(sample_core_read(&core) == 1);
 	assert(mock_sleep == 1000 && core.stats[0].data_size == 4);
 	assert(sample_core_read(&core) == 0 && core.stats[0].data_size == 5);
+	mock_temp_fail = 1;
+	assert(sample_core_read(&core) < 0 && core.stats[0].data_size == 5);
+	mock_temp_fail = 0;
 	sample_core_free(&core);
 }
 

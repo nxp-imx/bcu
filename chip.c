@@ -32,6 +32,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<ctype.h>
+#include<math.h>
 
 #include "bcu_parser.h"
 #include "chip.h"
@@ -95,53 +96,30 @@ void *ptc_revA_create(char *chip_specification, void *parent)
 float ptc_revA_read(void *ptc_revA, unsigned int register_addr)
 {
 	struct ptc_revA *ptc = ptc_revA;
-	struct i2c_device *parent = (void *)ptc->ptc_dev.device.parent;
-	char addr_plus_write = (ptc->addr) << 1;
-	char addr_plus_read = (ptc->addr << 1) + 1;
-	int status;
-	unsigned char data_buffer[2] = {0};
-	int data = 0;
+	struct i2c_device *bus = (void *)ptc->ptc_dev.device.parent;
+	unsigned char reg = register_addr;
+	unsigned char data[2];
 
-	parent->i2c_start(parent);
-	status = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_PTC);
-	if (status)
-	{
-		printf("oh no! no ack received!\n");
-		return -10;
-	}
-	parent->i2c_write(parent, register_addr, I2C_TYPE_PTC);
-	parent->i2c_start(parent);
-	parent->i2c_write(parent, addr_plus_read, I2C_TYPE_PTC);
-	parent->i2c_read(parent, &data_buffer[0], 0, I2C_TYPE_PTC);
-	parent->i2c_read(parent, &data_buffer[1], 1, I2C_TYPE_PTC);
-	parent->i2c_stop(parent);
-
-	data = (data_buffer[1] << 8 | data_buffer[0]);
-
-	return data;
+	if (bus->i2c_transfer(bus, ptc->addr, &reg, 1, data, sizeof(data)))
+		return -1;
+	return (data[1] << 8) | data[0];
 }
+
 float ptc_revA_write(void *ptc_revA, unsigned char *data_buffer, unsigned int register_addr, int size)
 {
 	struct ptc_revA *ptc = ptc_revA;
-	struct i2c_device *parent = (void *)ptc->ptc_dev.device.parent;
-	char addr_plus_write = (ptc->addr) << 1;
-	int status;
+	struct i2c_device *bus = (void *)ptc->ptc_dev.device.parent;
+	int status = bus->i2c_start(bus);
 
-	parent->i2c_start(parent);
-	status = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_PTC);
-	if (status)
-	{
-		printf("oh no! no ack received!\n");
-		return -10;
-	}
-	parent->i2c_write(parent, register_addr, I2C_TYPE_PTC);
-	for (int i = 0; i < size; i++)
-	{
-		parent->i2c_write(parent, data_buffer[i], I2C_TYPE_PTC);
-	}
-	parent->i2c_stop(parent);
-	return 0;
+	if (!status)
+		status = bus->i2c_write(bus, ptc->addr << 1, I2C_TYPE_PTC);
+	if (!status)
+		status = bus->i2c_write(bus, register_addr, I2C_TYPE_PTC);
+	for (int i = 0; !status && i < size; i++)
+		status = bus->i2c_write(bus, data_buffer[i], I2C_TYPE_PTC);
+	return i2c_finish(bus, status);
 }
+
 //////////////////////////PCT2075//////////////////////////////////
 void *pct2075_create(char *chip_specification, void *parent)
 {
@@ -169,9 +147,8 @@ float temp_read(void *pct2075)
 	unsigned char data_buffer[2];
 	short data;
 
-	if (parent->i2c_transfer(parent, temp->addr, &reg, 1, data_buffer, 2)) {
-		return -10;
-	}
+	if (parent->i2c_transfer(parent, temp->addr, &reg, 1, data_buffer, 2))
+		return NAN;
 
 	data = (data_buffer[0] << 8 | data_buffer[1]) >> 5;
 	return (data >= 1024 ? data - 2048 : data) / 8.0f;
@@ -180,22 +157,10 @@ float temp_read(void *pct2075)
 int temp_enable(void *pct2075, int enable)
 {
 	struct pct2075 *temp = pct2075;
-	struct i2c_device *parent = (void *)temp->temp_dev.device.parent;
-	char addr_plus_write = (temp->addr) << 1;
-	int status;
+	struct i2c_device *bus = (void *)temp->temp_dev.device.parent;
+	const unsigned char cmd[] = {0x01, enable ? 1 : 0};
 
-	parent->i2c_start(parent);
-	status = parent->i2c_write(parent, addr_plus_write, I2C_TYPE_TEMP);
-	if (status)
-	{
-		// printf("oh no! no ack received!\n");
-		return -10;
-	}
-	parent->i2c_write(parent, 0x01, I2C_TYPE_TEMP);
-	parent->i2c_write(parent, enable ? 0x1 : 0x0, I2C_TYPE_TEMP);
-	parent->i2c_stop(parent);
-
-	return 0;
+	return bus->i2c_transfer(bus, temp->addr, cmd, sizeof(cmd), NULL, 0);
 }
 
 //////////////////////////SA56004ED//////////////////////////////////
@@ -240,17 +205,10 @@ static int sa56004_read_reg(struct sa56004 *temp, unsigned char reg, unsigned ch
 
 static int sa56004_write_reg(struct sa56004 *temp, unsigned char reg, unsigned char value)
 {
-	struct i2c_device *parent = (void *)temp->temp_dev.device.parent;
-	unsigned char addr_plus_write = temp->addr << 1;
-	int status = 0;
+	struct i2c_device *bus = (void *)temp->temp_dev.device.parent;
+	const unsigned char cmd[] = {reg, value};
 
-	parent->i2c_start(parent);
-	if (parent->i2c_write(parent, addr_plus_write, I2C_TYPE_TEMP) ||
-	    parent->i2c_write(parent, reg, I2C_TYPE_TEMP) ||
-	    parent->i2c_write(parent, value, I2C_TYPE_TEMP))
-		status = -10;
-	parent->i2c_stop(parent);
-	return status;
+	return bus->i2c_transfer(bus, temp->addr, cmd, sizeof(cmd), NULL, 0);
 }
 
 float sa56004_temp_read(void *sa56004)
@@ -261,9 +219,9 @@ float sa56004_temp_read(void *sa56004)
 	unsigned char low_byte = 0;
 
 	if (sa56004_read_reg(temp, remote ? SA56004_REG_RTHB : SA56004_REG_LTHB, &high_byte))
-		return -10;
+		return NAN;
 	if (sa56004_read_reg(temp, remote ? SA56004_REG_RTLB : SA56004_REG_LTLB, &low_byte))
-		return -10;
+		return NAN;
 
 	// high byte: signed degC; low byte bits 7:5: 0.125 degC steps
 	return (float)((signed char)high_byte) + (low_byte >> 5) * 0.125f;
@@ -1351,81 +1309,57 @@ static unsigned char gpio_expander_reg(const struct gpio_expander *exp,
 static int gpio_expander_read_reg(struct i2c_device *parent, int addr,
 				  unsigned char reg, unsigned char *value)
 {
-	int status;
+	int status = parent->i2c_start(parent);
 
-	status = parent->i2c_start(parent);
-	if (status)
-		return status;
-	status = parent->i2c_write(parent, (unsigned char)(addr << 1), I2C_TYPE_GPIO);
-	if (status)
-		return status;
-	status = parent->i2c_write(parent, reg, I2C_TYPE_GPIO);
-	if (status)
-		return status;
-	status = parent->i2c_start(parent);
-	if (status)
-		return status;
-	status = parent->i2c_write(parent, (unsigned char)((addr << 1) | 1), I2C_TYPE_GPIO);
-	if (status)
-		return status;
-	status = parent->i2c_read(parent, value, 1, I2C_TYPE_GPIO);
-	if (status)
-		return status;
-	return parent->i2c_stop(parent);
+	if (!status)
+		status = parent->i2c_write(parent, (unsigned char)(addr << 1), I2C_TYPE_GPIO);
+	if (!status)
+		status = parent->i2c_write(parent, reg, I2C_TYPE_GPIO);
+	if (!status)
+		status = parent->i2c_start(parent);
+	if (!status)
+		status = parent->i2c_write(parent, (unsigned char)((addr << 1) | 1), I2C_TYPE_GPIO);
+	if (!status)
+		status = parent->i2c_read(parent, value, 1, I2C_TYPE_GPIO);
+	return i2c_finish(parent, status);
 }
 
 static int gpio_expander_write_reg(struct i2c_device *parent, int addr,
 				   unsigned char reg, unsigned char value)
 {
-	int status;
+	int status = parent->i2c_start(parent);
 
-	status = parent->i2c_start(parent);
-	if (status)
-		return status;
-	status = parent->i2c_write(parent, (unsigned char)(addr << 1), I2C_TYPE_GPIO);
-	if (status)
-		return status;
-	status = parent->i2c_write(parent, reg, I2C_TYPE_GPIO);
-	if (status)
-		return status;
-	status = parent->i2c_write(parent, value, I2C_TYPE_GPIO);
-	if (status)
-		return status;
-	return parent->i2c_stop(parent);
+	if (!status)
+		status = parent->i2c_write(parent, (unsigned char)(addr << 1), I2C_TYPE_GPIO);
+	if (!status)
+		status = parent->i2c_write(parent, reg, I2C_TYPE_GPIO);
+	if (!status)
+		status = parent->i2c_write(parent, value, I2C_TYPE_GPIO);
+	return i2c_finish(parent, status);
 }
 
 static int gpio_expander_read_direct(struct i2c_device *parent, int addr,
 				     unsigned char *value)
 {
-	int status;
+	int status = parent->i2c_start(parent);
 
-	status = parent->i2c_start(parent);
-	if (status)
-		return status;
-	status = parent->i2c_write(parent, (unsigned char)((addr << 1) | 1), I2C_TYPE_GPIO);
-	if (status)
-		return status;
-	status = parent->i2c_read(parent, value, 1, I2C_TYPE_GPIO);
-	if (status)
-		return status;
-	return parent->i2c_stop(parent);
+	if (!status)
+		status = parent->i2c_write(parent, (unsigned char)((addr << 1) | 1), I2C_TYPE_GPIO);
+	if (!status)
+		status = parent->i2c_read(parent, value, 1, I2C_TYPE_GPIO);
+	return i2c_finish(parent, status);
 }
 
 static int gpio_expander_write_direct(struct i2c_device *parent, int addr,
 				      unsigned char value)
 {
-	int status;
+	int status = parent->i2c_start(parent);
 
-	status = parent->i2c_start(parent);
-	if (status)
-		return status;
-	status = parent->i2c_write(parent, (unsigned char)(addr << 1), I2C_TYPE_GPIO);
-	if (status)
-		return status;
-	status = parent->i2c_write(parent, value, I2C_TYPE_GPIO);
-	if (status)
-		return status;
-	return parent->i2c_stop(parent);
+	if (!status)
+		status = parent->i2c_write(parent, (unsigned char)(addr << 1), I2C_TYPE_GPIO);
+	if (!status)
+		status = parent->i2c_write(parent, value, I2C_TYPE_GPIO);
+	return i2c_finish(parent, status);
 }
 
 static int gpio_expander_get_direction(struct gpio_expander *exp,
@@ -1628,10 +1562,16 @@ static void *gpio_expander_create(char *chip_specification, void *parent,
 	exp->chip = chip;
 
 	if (chip->flags & GPIO_EXP_INIT_DIRECTION) {
+		int status;
+
 		if (exp->gpio_device.opendrain <= 0)
-			gpio_expander_set_direction(exp, exp->gpio_device.pin_bitmask);
+			status = gpio_expander_set_direction(exp, exp->gpio_device.pin_bitmask);
 		else
-			gpio_expander_set_output(exp, ~exp->gpio_device.pin_bitmask);
+			status = gpio_expander_set_output(exp, ~exp->gpio_device.pin_bitmask);
+		if (status) {
+			free(exp);
+			return NULL;
+		}
 	}
 	return exp;
 }
