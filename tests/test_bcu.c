@@ -36,6 +36,7 @@ static uint64_t mock_clock, mock_sleep;
 static int mock_path_changes, mock_io_us, mock_read_fail;
 static int mock_refreshes, mock_reads, mock_temp_reads, mock_gpio_reads;
 static int mock_temp_fail;
+static int mock_monitor_stop_after;
 static int mock_sr_level, mock_srd_level;
 static int mock_gpio_writes, mock_gpio_read_status, mock_gpio_write_status;
 static const uint16_t *mock_vsense;
@@ -151,6 +152,8 @@ void test_us_sleep(int duration)
 void test_msleep(int duration)
 {
 	test_us_sleep(duration * 1000);
+	if (mock_monitor_stop_after && --mock_monitor_stop_after == 0)
+		raise(SIGINT);
 }
 
 void *test_build_device_linkedlist_smart(void **head, char *path, void *old_head, char *old_path)
@@ -766,6 +769,30 @@ static void test_onoff_without_remote_enable(void)
 	assert(run_command("onoff", &setting, 2, argv) == EXIT_SUCCESS);
 	assert(pulse_calls == 2);
 	mock_gpio_routes = NULL;
+}
+
+static void test_monitor_without_board_controls(void)
+{
+	struct options_setting setting = {0};
+	const char input[] = "5\n6:123\n";
+	int saved_stdin, pipefd[2], pending;
+
+	set_options_default(&setting);
+	strcpy(setting.board, "imx8mpddr4");
+	saved_stdin = dup(STDIN_FILENO);
+	assert(saved_stdin >= 0 && pipe(pipefd) == 0);
+	assert(write(pipefd[1], input, sizeof(input) - 1) == sizeof(input) - 1);
+	assert(close(pipefd[1]) == 0);
+	assert(dup2(pipefd[0], STDIN_FILENO) == STDIN_FILENO);
+	assert(close(pipefd[0]) == 0);
+	GV_MONITOR_TERMINATED = 0;
+	mock_monitor_stop_after = 5;
+	assert(monitor(&setting) == 0 && !mock_monitor_stop_after);
+	assert(ioctl(STDIN_FILENO, FIONREAD, &pending) == 0 && pending == 0);
+	GV_MONITOR_TERMINATED = 0;
+	assert(dup2(saved_stdin, STDIN_FILENO) == STDIN_FILENO);
+	assert(close(saved_stdin) == 0);
+	clearerr(stdin);
 }
 
 static void test_group_member_mapping_index(void)
@@ -1483,6 +1510,7 @@ void test_port_open(void);
 
 int main(void)
 {
+	setbuf(stdin, NULL);
 	assert(load_board_data() == 0);
 	test_board_lookup();
 	test_option_string_bounds();
@@ -1501,6 +1529,7 @@ int main(void)
 	test_command_errors();
 	test_pulse_errors();
 	test_onoff_without_remote_enable();
+	test_monitor_without_board_controls();
 	test_group_member_mapping_index();
 	test_version_compare();
 	test_board_table();

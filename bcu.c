@@ -2731,6 +2731,8 @@ static int monitor(struct options_setting* setting)
 
 	struct sample_core core;
 	struct output_buffer frame = {0};
+	int can_reset = get_mapping_type("reset", board) == gpio;
+	int can_onoff = get_mapping_type("onoff", board) == gpio;
 	char ch = ' ';
 	unsigned long avgstart, maxminstart;
 	unsigned long times = 0;
@@ -3158,7 +3160,9 @@ static int monitor(struct options_setting* setting)
 		{
 			printf("Hot-key: 1=reset %s; 2=reset MaxMin; 3=reset %s and MaxMin; 4=switch show mA/auto/uA;%s\n",
 						setting->use_rms ? "RMS" : "Avg", setting->use_rms ? "RMS" : "Avg", g_vt_clear_line);
-			printf("         5=reset board; 6=resume the board; Ctrl-C to exit...%s\n", g_vt_clear_line);
+			printf("         %s%sCtrl-C to exit...%s\n",
+			       can_reset ? "5=reset board; " : "",
+			       can_onoff ? "6=resume the board; " : "", g_vt_clear_line);
 			printf("press the letter on keyboard to control coresponding extra sense resistor(Extra SR)%s\n", g_vt_clear_line);
 			printf("pressed %s(Please pay attention to letter case)%s: %c%s\n", g_vt_red, g_vt_default, ch, g_vt_clear_line);
 		}
@@ -3194,9 +3198,13 @@ static int monitor(struct options_setting* setting)
 				break;
 			case 5: {
 				struct options_setting reset_setting;
-				int num_modes = lsbootmode(setting, LSBOOTMODE_SHOWID);
-				int mode;
+				int mode, num_modes;
 
+				if (!can_reset) {
+					printf("This board has no reset GPIO%s\n", g_vt_clear_line);
+					break;
+				}
+				num_modes = lsbootmode(setting, LSBOOTMODE_SHOWID);
 				printf("Enter a boot mode number, or press Enter to use BOOT SWITCH: ");
 				fflush(stdout);
 				monitor_terminal_leave();
@@ -3229,6 +3237,10 @@ static int monitor(struct options_setting* setting)
 				break;
 			}
 			case 6:
+				if (!can_onoff) {
+					printf("This board has no ON/OFF GPIO%s\n", g_vt_clear_line);
+					break;
+				}
 				printf("\nSimulate pressing the ON/OFF button once shortly%s\n", g_vt_clear_line);
 				sample_release_path(&core);
 				if (onoff(setting, 500, DONT_INIT))
@@ -3255,10 +3267,14 @@ static int monitor(struct options_setting* setting)
 				if ((time - start_time) > 500)
 					break; // timeout 500ms
 			}
-			setting->ptc_temp = num / 100.0;
-			sample_release_path(&core);
-			if (ptc_set_current_temperature(setting))
-				goto err_out;
+			if (get_mapping_type("ptc", board) == ptc) {
+				setting->ptc_temp = num / 100.0;
+				sample_release_path(&core);
+				if (ptc_set_current_temperature(setting))
+					goto err_out;
+			} else {
+				printf("This board has no PTC device%s\n", g_vt_clear_line);
+			}
 		}
 
 		if (setting->rangefixed == 0 && !setting->nodisplay)
