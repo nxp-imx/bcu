@@ -126,7 +126,7 @@ mappings:
     - {name: "exp5_p07", type: gpio, path: "/ft4232h_i2c{channel=1;dir_bitmask=0x60;val_bitmask=0x40}/pca9548{channel=0;addr=0x70}/pca6416a{addr=0x20;port=0;pin_bitmask=0x80;opendrain=1;}", initinfo: 0x00}
     - {name: "exp5_p14", type: gpio, path: "/ft4232h_i2c{channel=1;dir_bitmask=0x60;val_bitmask=0x40}/pca9548{channel=0;addr=0x70}/pca6416a{addr=0x20;port=1;pin_bitmask=0x10;opendrain=1;}", initinfo: 0x00}
     - {name: "exp5_p15", type: gpio, path: "/ft4232h_i2c{channel=1;dir_bitmask=0x60;val_bitmask=0x40}/pca9548{channel=0;addr=0x70}/pca6416a{addr=0x20;port=1;pin_bitmask=0x20;opendrain=1;}", initinfo: 0x00}
-    - {name: "testmod_sel", type: gpio, path: "/ft4232h_i2c{channel=1;dir_bitmask=0x60;val_bitmask=0x40}/pca9548{channel=0;addr=0x70}/pca6416a{addr=0x20;port=;pin_bitmask=0x40;opendrain=1;}", initinfo: 0x00}
+    - {name: "testmod_sel", type: gpio, path: "/ft4232h_i2c{channel=1;dir_bitmask=0x60;val_bitmask=0x40}/pca9548{channel=0;addr=0x70}/pca6416a{addr=0x20;port=0;pin_bitmask=0x40;opendrain=1;}", initinfo: 0x00}
     - {name: "bootmode_sel", type: gpio, path: "/ft4232h_i2c{channel=1;dir_bitmask=0x60;val_bitmask=0x40}/pca9548{channel=0;addr=0x70}/pca6416a{addr=0x20;port=1;pin_bitmask=0x80;opendrain=1;}", initinfo: 0x90}
     - {name: "reset", type: gpio, path: "/ft4232h_gpio{channel=0;pin_bitmask=0x20}", initinfo: 0x11}
     - {name: "jtag_sel", type: gpio, path: "/ft4232h_gpio{channel=0;pin_bitmask=0x40}", initinfo: 0x01}

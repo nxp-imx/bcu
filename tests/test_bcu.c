@@ -473,6 +473,7 @@ static void test_parameter_strings(void)
 	assert(extract_parameter_value(path, "group") == 1);
 	assert(extract_parameter_value(path, "group2") == 5);
 	assert(extract_parameter_value("x{addr=0x20;}", "addr") == 32);
+	assert(extract_parameter_value("pca6416a{port=;}", "port") == -1);
 	assert(extract_parameter_string("x{addr=12345678;}", "addr", result,
 					sizeof(result)) == -1);
 	assert(extract_parameter_string("x{addr=7;}", "addr", result, 0) == -1);
@@ -974,7 +975,7 @@ static void test_version_compare(void)
 
 static void test_board_table(void)
 {
-	char path[MAX_PATH_LENGTH];
+	char path[MAX_PATH_LENGTH], spec[MAX_PATH_LENGTH];
 	struct board_info *board;
 	int count = get_board_numer();
 
@@ -1022,6 +1023,11 @@ static void test_board_table(void)
 	assert(board != NULL);
 	assert(get_path(path, "boot_mode", board) >= 0);
 	assert(get_path(path, "missing_gpio", board) == -1);
+	board = get_board("imx8dxl_ddr3_evk");
+	assert(board != NULL);
+	assert(get_path(path, "testmod_sel", board) >= 0);
+	assert(get_chip_specification_by_chipname(path, spec, sizeof(spec), "pca6416a") == 0);
+	assert(extract_parameter_value(spec, "port") == 0);
 	assert(get_boot_mode_offset(0) == -1);
 	assert(get_boot_mode_offset(0x38) == 3);
 	assert(get_boot_mode_offset(0x80) == 7);
