@@ -493,6 +493,15 @@ static int d2xx_eeprom_check_user_size(struct ftdi_info *ftdi, int size)
 	}
 	return 0;
 }
+#else
+static int libftdi_eeprom_is_erased(const unsigned char *image, size_t size)
+{
+	for (size_t i = 0; i < size; i++) {
+		if (image[i] != 0xff)
+			return 0;
+	}
+	return 1;
+}
 #endif
 
 int ft_erase_eeprom(struct ftdi_info *ftdi)
@@ -529,7 +538,7 @@ int ft_write_eeprom(struct ftdi_info *ftdi, unsigned int startaddr, unsigned cha
 	if (startaddr != FTDI_EEPROM_UAREA_START)
 		return -1;
 	status = d2xx_eeprom_read_program(ftdi, &data);
-	if (status == D2XX_EEPROM_NOT_PROGRAMMED) {
+	if (status == FTDI_EEPROM_NOT_PROGRAMMED) {
 		data.program = defaults;
 	} else if (status) {
 		return ft_eeprom_error(ftdi, "FT_EE_Read", status);
@@ -599,7 +608,7 @@ int ft_write_eeprom(struct ftdi_info *ftdi, unsigned int startaddr, unsigned cha
 int ft_read_eeprom(struct ftdi_info *ftdi, unsigned int startaddr, unsigned char *data_buf,
 		   int data_size, unsigned char *sn_buf)
 {
-	unsigned char buf[FTDI_EEPROM_IMAGE_MAX];
+	unsigned char buf[FTDI_EEPROM_IMAGE_MAX] = {0};
 	int status;
 
 	if (!data_buf || !sn_buf || !ft_valid_eeprom_range(startaddr, data_size, sizeof(buf))) {
@@ -636,7 +645,7 @@ int ft_read_eeprom(struct ftdi_info *ftdi, unsigned int startaddr, unsigned char
 #else
 	struct ftdi_context *ftdic = ftdi->ftdi;
 	char serial[FTDI_EEPROM_SN_LEN + 1] = {0};
-	int chip_size, image_size;
+	int chip_size;
 
 	status = ftdi_read_eeprom(ftdic);
 	if (status)
@@ -644,18 +653,27 @@ int ft_read_eeprom(struct ftdi_info *ftdi, unsigned int startaddr, unsigned char
 	status = ftdi_get_eeprom_value(ftdic, CHIP_SIZE, &chip_size);
 	if (status)
 		return ft_eeprom_error(ftdi, "ftdi_get_eeprom_value(CHIP_SIZE)", status);
-	if (chip_size != 0x40 && chip_size != 0x80 && chip_size != 0x100) {
-		fprintf(stderr, "Invalid FTDI EEPROM size; EEPROM may be empty\n");
+	if (chip_size == 0x40 || chip_size == 0x80 || chip_size == 0x100) {
+		int image_size = ftdic->type == TYPE_R ? 0xa0 : chip_size;
+
+		if (!ft_valid_eeprom_range(startaddr, data_size, image_size)) {
+			fprintf(stderr, "FTDI EEPROM read range exceeds the detected image size\n");
+			return -1;
+		}
+	} else if (chip_size != -1) {
+		fprintf(stderr, "Invalid FTDI EEPROM size: %d\n", chip_size);
 		return -1;
 	}
-	image_size = ftdic->type == TYPE_R ? 0xa0 : chip_size;
-	if (!ft_valid_eeprom_range(startaddr, data_size, image_size)) {
-		fprintf(stderr, "FTDI EEPROM read range exceeds the detected image size\n");
-		return -1;
-	}
-	status = ftdi_get_eeprom_buf(ftdic, buf, image_size);
+	/* libftdi has read all 256 bytes. Its size=-1 guess isn't proof of erasure. */
+	status = ftdi_get_eeprom_buf(ftdic, buf, sizeof(buf));
 	if (status)
 		return ft_eeprom_error(ftdi, "ftdi_get_eeprom_buf", status);
+	if (libftdi_eeprom_is_erased(buf, sizeof(buf)))
+		return FTDI_EEPROM_NOT_PROGRAMMED;
+	if (chip_size == -1) {
+		fprintf(stderr, "Could not determine size of nonblank FTDI EEPROM\n");
+		return -1;
+	}
 	/* libftdi decodes the three USB strings from the offset/length pairs at 0x0e. */
 	for (unsigned int field = 0x0e; field <= 0x12; field += 2) {
 		unsigned int length = buf[field + 1];

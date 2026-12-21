@@ -295,7 +295,7 @@ static void test_optional_board_eeprom(void)
 	struct ftdi_eeprom_user_area data = {0};
 	struct board_info board = {.mappings = mappings, .eeprom_data = &data};
 	int statuses[] = {0, -1, -10, BCU_EEPROM_REV_MISMATCH, BCU_EEPROM_MODEL_MISMATCH,
-			  BCU_EEPROM_INVALID, D2XX_EEPROM_NOT_PROGRAMMED};
+			  BCU_EEPROM_INVALID, FTDI_EEPROM_NOT_PROGRAMMED};
 
 	mock_build_calls = 0;
 	assert(check_board_eeprom(get_board("imx93qsb"), 1) == 0);
@@ -326,6 +326,9 @@ static void test_board_identity_validation(void)
 	mock_probe_status = -1;
 	assert(validate_board_identity(&setting, NO_USE_AUTO_FIND) < 0);
 	mock_probe_status = BCU_EEPROM_INVALID;
+	assert(validate_board_identity(&setting, NO_USE_AUTO_FIND) == 0);
+	assert(validate_board_identity(&setting, NO_BOARD) < 0);
+	mock_probe_status = FTDI_EEPROM_NOT_PROGRAMMED;
 	assert(validate_board_identity(&setting, NO_USE_AUTO_FIND) == 0);
 	assert(validate_board_identity(&setting, NO_BOARD) < 0);
 	mock_probe_status = 0;

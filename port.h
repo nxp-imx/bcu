@@ -137,7 +137,7 @@ enum BITMODE
 /* BCU's EEPROM user data starts here in the raw image. D2XX uses user-area offset 0. */
 #define FTDI_EEPROM_UAREA_START 0x1A
 #define FTDI_EEPROM_SN_LEN 7 /* six characters plus NUL */
-#define D2XX_EEPROM_NOT_PROGRAMMED 15
+#define FTDI_EEPROM_NOT_PROGRAMMED 15 /* Matches the D2XX status. */
 
 int ft_init(struct ftdi_info* ftdi);
 int ft_open_channel(struct ftdi_info* fi, int channel);
@@ -155,6 +155,7 @@ void msleep(int duration);
 /* EEPROM operations return 0 on success and a nonzero error otherwise. */
 int ft_erase_eeprom(struct ftdi_info* ftdi);
 int ft_write_eeprom(struct ftdi_info* ftdi, unsigned int startaddr, unsigned char* buffer, int size, unsigned char* sn_buf);
+/* An unprogrammed EEPROM returns FTDI_EEPROM_NOT_PROGRAMMED. */
 int ft_read_eeprom(struct ftdi_info* ftdi, unsigned int startaddr, unsigned char* data_buf, int data_size, unsigned char* sn_buf);
 
 extern char GV_LOCATION_ID[MAX_LOCATION_ID_LENGTH];
