@@ -35,6 +35,9 @@
 #include <ws2tcpip.h> // must be included before <windows.h>
 #include <windows.h>
 #include <processthreadsapi.h>
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
 #endif
 
 #if defined(linux) || defined(__APPLE__)
@@ -1828,6 +1831,9 @@ struct sample_core {
 	struct sample_pac pacs[MAX_NUMBER_OF_POWER];
 	int active_pacs[MAX_NUMBER_OF_POWER];
 	int num_pacs, num_active_pacs;
+#ifdef _WIN32
+	HANDLE wait_timer;
+#endif
 	void *head;
 	void *end_point;
 	char *previous_path;
@@ -2241,21 +2247,51 @@ static uint64_t sample_time_us(void)
 #endif
 }
 
-static void sample_wait_until(uint64_t deadline)
+#ifdef _WIN32
+static HANDLE sample_create_wait_timer(void)
+{
+	DWORD access = TIMER_MODIFY_STATE | SYNCHRONIZE;
+	HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+					      access);
+
+	if (!timer) {
+		timer = CreateWaitableTimerExW(NULL, NULL, 0, access);
+	}
+	return timer;
+}
+#endif
+
+static void sample_wait_until(struct sample_core *core, uint64_t deadline)
 {
 	uint64_t now;
 
+#ifndef _WIN32
+	(void)core;
+#endif
 	while ((now = sample_time_us()) < deadline) {
+		uint64_t remaining = deadline - now;
+
 #ifdef _WIN32
-		/* The remaining wait is at most 1 ms; Sleep(1) may cost a whole tick. */
-		SwitchToThread();
+		if (core->wait_timer) {
+			LARGE_INTEGER due;
+
+			/* A negative due time is relative, in 100 ns units. */
+			due.QuadPart = -(LONGLONG)remaining * 10;
+			if (SetWaitableTimer(core->wait_timer, &due, 0, NULL, NULL, FALSE) &&
+			    WaitForSingleObject(core->wait_timer, INFINITE) == WAIT_OBJECT_0) {
+				continue;
+			}
+			CloseHandle(core->wait_timer);
+			core->wait_timer = NULL;
+		}
+		Sleep((DWORD)((remaining + 999) / 1000));
 #else
-		us_sleep((int)(deadline - now));
+		us_sleep((int)remaining);
 #endif
 	}
 }
 
-static int sample_pac_operation(struct sample_pac *pac, int read_data)
+static int sample_pac_operation(struct sample_core *core, struct sample_pac *pac, int read_data)
 {
 	struct power_device *pd = pac->device;
 
@@ -2263,7 +2299,7 @@ static int sample_pac_operation(struct sample_pac *pac, int read_data)
 		int status;
 
 		if (pac->ready_at) {
-			sample_wait_until(pac->ready_at);
+			sample_wait_until(core, pac->ready_at);
 		}
 		if (read_data) {
 			status = pd->power_get_data(pd, &pac->data);
@@ -2310,7 +2346,7 @@ static int sample_configure_pacs(struct sample_core *core)
 			       pd->power_get_addr(pd), pac->bus_path);
 			return -1;
 		}
-		if (sample_pac_operation(pac, 0) < 0) { /* latch the new configuration */
+		if (sample_pac_operation(core, pac, 0) < 0) { /* latch the new configuration */
 			return -1;
 		}
 		pac->configured = 1;
@@ -2360,6 +2396,11 @@ static int sample_core_init(struct sample_core *core,
 			core->temp_path = board->mappings[temp].path;
 		}
 	}
+#ifdef _WIN32
+	if (core->num_active_pacs) {
+		core->wait_timer = sample_create_wait_timer();
+	}
+#endif
 	return sample_configure_pacs(core);
 }
 
@@ -2463,7 +2504,7 @@ static int sample_core_read(struct sample_core *core)
 			if (sample_select_pac(core, pac)) {
 				return -1;
 			}
-			status = sample_pac_operation(pac, read_data);
+			status = sample_pac_operation(core, pac, read_data);
 			if (status) { /* Don't publish a partially updated frame. */
 				return status;
 			}
@@ -2547,6 +2588,12 @@ static int sample_core_read(struct sample_core *core)
 static void sample_core_free(struct sample_core *core)
 {
 	sample_release_path(core);
+#ifdef _WIN32
+	if (core->wait_timer) {
+		CloseHandle(core->wait_timer);
+		core->wait_timer = NULL;
+	}
+#endif
 	for (int i = 0; i < core->num_pacs; i++) {
 		free(core->pacs[i].device);
 		free(core->pacs[i].bus_path);
