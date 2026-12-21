@@ -46,6 +46,7 @@
 #include "board.h"
 
 #define MAX_CHIP_SPEC_LENGTH 200
+#define MAX_DEVICE_PATH_SEGMENTS 200
 
 extern struct name_and_init_func chip_list[];
 extern int num_of_chips;
@@ -255,9 +256,12 @@ void* build_device_linkedlist_forward(void** head, char* path)
 	char chip_name[MAX_CHIP_SPEC_LENGTH];
 	struct device* current = NULL;
 	struct device* previous = NULL;
+	struct device *first = NULL;
 
 	if (head != NULL)
 		*head = NULL;
+	if (!path)
+		return NULL;
 	if (path[0] == '/')
 		path++; //ignore the first '/'
 	if (strlen(path) < MAX_PATH_LENGTH)
@@ -269,7 +273,6 @@ void* build_device_linkedlist_forward(void** head, char* path)
 	char* chip_specification = strtok(remaining_path, "/");
 	//printf("chip_specification: %s\n", chip_specification);
 	int found = 0;
-	int is_head = 1;
 	while (chip_specification != NULL)
 	{
 		get_chip_name(chip_specification, chip_name, sizeof(chip_name));
@@ -286,12 +289,8 @@ void* build_device_linkedlist_forward(void** head, char* path)
 					free_device_linkedlist_backward(previous);
 					return NULL;
 				}
-				if (is_head)
-				{
-					if (head != NULL)
-						*head = current;
-					is_head = 0;
-				}
+				if (!first)
+					first = current;
 
 				if (previous != NULL)
 					previous->child = current;
@@ -310,6 +309,8 @@ void* build_device_linkedlist_forward(void** head, char* path)
 	}
 	if (current)
 		current->child = NULL;
+	if (head)
+		*head = first;
 	//printf("finished\n");
 	return current;
 }
@@ -937,28 +938,43 @@ int parse_options(char* cmd, int argc, char** argv, struct options_setting* sett
 	return 0;
 }
 
-/*
-given the previous linkedlist pointed by old_head;
-this function compares the new path and the old path
-and modifies the linkedlist so that the different part between the two path are rebuild
-WITHOUT reinitializing the identical part between the two path, which could save a lot of
-initialization time.
+static int split_device_path(char *path, char **specifications, size_t size)
+{
+	size_t count = 0;
+	char *token;
 
-if the given previous linkedlist is null,
-completely rebuild the linkedlist from scratch
-*/
+	for (token = strtok(path, "/"); token; token = strtok(NULL, "/")) {
+		if (count == size - 1) {
+			fprintf(stderr, "device path has too many segments\n");
+			return -1;
+		}
+		specifications[count++] = token;
+	}
+	specifications[count] = NULL;
+	return 0;
+}
+
+/* Reuse the common prefix. Consume the old chain even on failure. */
 void* build_device_linkedlist_smart(void** new_head, char* new_path, void* old_head, char* old_path)
 {
-	if (old_head == NULL || old_path == NULL)// first time building
-	{
-		//printf("building device linkedlist completely from scratch\n");
-		return build_device_linkedlist_forward(new_head, new_path);
-	}
-
-	//printf("attempting to partially rebuild device linked list \n");
 	char new_remaining_path[MAX_PATH_LENGTH];
 	char old_remaining_path[MAX_PATH_LENGTH];
 	char chip_name[MAX_CHIP_SPEC_LENGTH];
+	char *old_chip_specifications[MAX_DEVICE_PATH_SEGMENTS];
+	char *new_chip_specifications[MAX_DEVICE_PATH_SEGMENTS];
+	struct device *current = old_head, *previous = NULL;
+	void *unused_head;
+	int index = 0;
+
+	if (!new_head)
+		new_head = &unused_head;
+	*new_head = NULL;
+	if (!old_head || !old_path) {
+		free_device_linkedlist_forward(old_head);
+		return build_device_linkedlist_forward(new_head, new_path);
+	}
+	if (!new_path)
+		goto fail;
 
 	if (new_path[0] == '/')
 		new_path++; //ignore the first '/'
@@ -966,39 +982,23 @@ void* build_device_linkedlist_smart(void** new_head, char* new_path, void* old_h
 	if (old_path[0] == '/')
 		old_path++; //ignore the first '/'
 
+	if (strlen(new_path) >= sizeof(new_remaining_path) ||
+	    strlen(old_path) >= sizeof(old_remaining_path)) {
+		fprintf(stderr, "entered path exceeded maximum length of the buffer\n");
+		goto fail;
+	}
 	strcpy(new_remaining_path, new_path);
 	strcpy(old_remaining_path, old_path);
 
-	//first obtained the specifications from old path:
-	int num_of_chips_in_old_path = 0;
-	char* old_chip_specifications[MAX_CHIP_SPEC_LENGTH];
-	int num_of_chips_in_new_path = 0;
-	char* new_chip_specifications[MAX_CHIP_SPEC_LENGTH];
-	for (int i = 0; i < 20; i++)//initialize so that valgrind does not complain
-	{
-		old_chip_specifications[i] = NULL;
-		new_chip_specifications[i] = NULL;
-	}
-	old_chip_specifications[0] = strtok(old_remaining_path, "/");
-	while (old_chip_specifications[num_of_chips_in_old_path] != NULL)
-	{
-		num_of_chips_in_old_path++;
-		old_chip_specifications[num_of_chips_in_old_path] = strtok(NULL, "/");
-	}
-	new_chip_specifications[0] = strtok(new_remaining_path, "/");
-	while (new_chip_specifications[num_of_chips_in_new_path] != NULL)
-	{
-		num_of_chips_in_new_path++;
-		new_chip_specifications[num_of_chips_in_new_path] = strtok(NULL, "/");
-	}
+	if (split_device_path(old_remaining_path, old_chip_specifications, MAX_DEVICE_PATH_SEGMENTS) ||
+	    split_device_path(new_remaining_path, new_chip_specifications, MAX_DEVICE_PATH_SEGMENTS))
+		goto fail;
 
-	int index = 0;
-
-	struct device* current = old_head;
-	struct device* previous = NULL;
 	while (new_chip_specifications[index] != NULL && old_chip_specifications[index] != NULL
 		&& strcmp(new_chip_specifications[index], old_chip_specifications[index]) == 0)
 	{
+		if (!current)
+			goto fail;
 		previous = current;
 		current = current->child;
 		index++;
@@ -1063,9 +1063,7 @@ void* build_device_linkedlist_smart(void** new_head, char* new_path, void* old_h
 				if (current == NULL)
 				{
 					printf("failed to create %s data structure\n", chip_name);
-					free_device_linkedlist_forward(old_head);
-					*new_head = NULL;
-					return NULL;
+					goto fail;
 				}
 				current->child = NULL;
 				if (previous != NULL) {
@@ -1078,13 +1076,16 @@ void* build_device_linkedlist_smart(void** new_head, char* new_path, void* old_h
 		if (!found)
 		{
 			printf("did not recognize chip '%s'\n", chip_name);
-			free_device_linkedlist_forward(old_head);
-			*new_head = NULL;
-			return NULL;
+			goto fail;
 		}
 		index++;
 	}
 	return current;
+
+fail:
+	free_device_linkedlist_forward(old_head);
+	*new_head = NULL;
+	return NULL;
 }
 
 static int parse_group(int id, struct group* group_ptr, struct board_info* board)

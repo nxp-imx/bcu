@@ -28,6 +28,10 @@
 #include <assert.h>
 #include <sys/wait.h>
 
+/* The CLI inclusion renames the declarations used by its mocks. */
+void *build_device_linkedlist_forward(void **head, char *path);
+void *build_device_linkedlist_smart(void **head, char *path, void *old_head, char *old_path);
+
 static struct eeprom_device mock_eeprom;
 static int mock_build_fails;
 static int mock_build_calls;
@@ -530,6 +534,52 @@ static void test_chip_specification_lookup(void)
 	long_path[sizeof(long_path) - 1] = '\0';
 	assert(get_chip_specification_by_chipname(long_path, spec, sizeof(spec),
 						  "pac1934") == -1);
+}
+
+static int released_paths;
+
+static int count_path_release(void *device)
+{
+	assert(device);
+	released_paths++;
+	return 0;
+}
+
+static void test_device_path_reuse(void)
+{
+	char root[] = "/pct2075{addr=0x48}";
+	char branch[] = "/pct2075{addr=0x48}//ptc_revA{addr=0x57}";
+	char long_path[MAX_PATH_LENGTH + 1];
+	char many_segments[MAX_PATH_LENGTH - 1];
+	void *head = NULL;
+	struct device *first, *last;
+
+	first = build_device_linkedlist_smart(&head, root, NULL, NULL);
+	assert(first && first == head && !first->child);
+	last = build_device_linkedlist_smart(&head, branch, head, root);
+	assert(last && head == first && first->child == last && last->parent == first);
+	assert(build_device_linkedlist_smart(&head, root, head, branch) == first);
+	assert(head == first && !first->child);
+
+	first->free = count_path_release;
+	first = build_device_linkedlist_smart(&head, root, head, NULL);
+	assert(first && first == head && released_paths == 1);
+	first->free = count_path_release;
+	memset(long_path, 'x', sizeof(long_path) - 1);
+	long_path[sizeof(long_path) - 1] = '\0';
+	assert(!build_device_linkedlist_smart(&head, long_path, head, root));
+	assert(!head && released_paths == 2);
+
+	first = build_device_linkedlist_forward(&head, root);
+	assert(first && first == head);
+	first->free = count_path_release;
+	for (size_t i = 0; i + 1 < sizeof(many_segments); i += 2) {
+		many_segments[i] = 'x';
+		many_segments[i + 1] = '/';
+	}
+	many_segments[sizeof(many_segments) - 1] = '\0';
+	assert(!build_device_linkedlist_smart(&head, root, head, many_segments));
+	assert(!head && released_paths == 3);
 }
 
 static void test_custom_boot_config(void)
@@ -1951,6 +2001,7 @@ int main(void)
 	test_lsftdi_auto();
 	test_parameter_strings();
 	test_chip_specification_lookup();
+	test_device_path_reuse();
 	test_custom_boot_config();
 	test_boot_numeric_options();
 	test_timing_options();
