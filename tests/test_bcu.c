@@ -1197,10 +1197,29 @@ static void test_group_member_mapping_index(void)
 		.power_groups = power_groups,
 	};
 	struct group groups[1] = {0};
+	char name[MAX_MAPPING_NAME_LENGTH + 1];
+	char members[sizeof("rail2,") * (MAX_NUMBER_OF_POWER + 1)];
+	size_t offset = 0;
 
 	assert(parse_groups(groups, &board) == 1);
 	assert(groups[0].num_of_members == 1);
 	assert(groups[0].member_index[0] == 2);
+	memset(name, 'x', sizeof(name) - 1);
+	name[sizeof(name) - 1] = '\0';
+	power_groups[0].group_name = name;
+	assert(parse_groups(groups, &board) == -1);
+	name[sizeof(name) - 2] = '\0';
+
+	for (int i = 0; i < MAX_NUMBER_OF_POWER; i++) {
+		memcpy(members + offset, "rail2,", sizeof("rail2,") - 1);
+		offset += sizeof("rail2,") - 1;
+	}
+	members[offset] = '\0';
+	power_groups[0].group_string = members;
+	assert(parse_groups(groups, &board) == 1);
+	assert(groups[0].num_of_members == MAX_NUMBER_OF_POWER);
+	memcpy(members + offset, "rail2", sizeof("rail2"));
+	assert(parse_groups(groups, &board) == -1);
 }
 
 static void test_version_compare(void)

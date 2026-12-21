@@ -1069,26 +1069,29 @@ fail:
 
 static int parse_group(int id, struct group* group_ptr, struct board_info* board)
 {
-	strcpy(group_ptr->name, board->power_groups[id].group_name);
-	// printf("group name: %s\n", group_ptr->name);
+	const struct board_power_group *source = &board->power_groups[id];
+	char group_member_string[sizeof(group_ptr->member_list)];
+	char *group_member_name;
+	size_t name_length = strlen(source->group_name);
+	size_t members_length;
 
-	group_ptr->num_of_members = 0;
-	if (strlen(board->power_groups[id].group_string) < (MAX_MAPPING_NAME_LENGTH * MAX_NUMBER_OF_POWER))
-		strcpy(group_ptr->member_list, board->power_groups[id].group_string);
-	else
-	{
-		printf("entered group string exceeded maximum buffer size\n");
+	if (!name_length || name_length >= sizeof(group_ptr->name) || !source->group_string)
 		return -1;
-	}
-	char group_member_string[MAX_MAPPING_NAME_LENGTH * MAX_NUMBER_OF_POWER];
-	strcpy(group_member_string, group_ptr->member_list);
-	// printf("group string: %s\n", group_member_string);
-	char* group_member_name = strtok(group_member_string, ",");
+	members_length = strlen(source->group_string);
+	if (members_length >= sizeof(group_member_string))
+		return -1;
+	memcpy(group_ptr->name, source->group_name, name_length + 1);
+	memcpy(group_ptr->member_list, source->group_string, members_length + 1);
+	memcpy(group_member_string, source->group_string, members_length + 1);
+	group_ptr->num_of_members = 0;
+	group_member_name = strtok(group_member_string, ",");
 	while (group_member_name != NULL)
 	{
-		// printf("member: %s\n", group_member_name);
 		int mapping_index = 0;
 		int found = 0;
+
+		if (group_ptr->num_of_members >= MAX_NUMBER_OF_POWER)
+			return -1;
 		while (board->mappings[mapping_index].name != NULL)
 		{
 			if (board->mappings[mapping_index].type == power)

@@ -584,6 +584,25 @@ static int build_boot_configs(struct yaml_node *root)
 	return 0;
 }
 
+static int power_group_fits(const char *name, const char *members)
+{
+	size_t count = 0;
+
+	if (!name || !*name || strlen(name) >= MAX_MAPPING_NAME_LENGTH ||
+	    !members || strlen(members) >= MAX_MAPPING_NAME_LENGTH * MAX_NUMBER_OF_POWER)
+		return 0;
+	while (*members) {
+		size_t length = strcspn(members, ",");
+
+		if (length && (length >= MAX_MAPPING_NAME_LENGTH || ++count > MAX_NUMBER_OF_POWER))
+			return 0;
+		members += length;
+		if (*members)
+			members++;
+	}
+	return 1;
+}
+
 static int build_power_groups(struct yaml_node *root)
 {
 	struct yaml_node *collection = node_child(root, "power_groups");
@@ -592,7 +611,8 @@ static int build_power_groups(struct yaml_node *root)
 
 	for (size_t i = 0; i < collection->count; i++) {
 		struct yaml_node *sequence = collection->values[i];
-		if (sequence == NULL || sequence->type != YAML_NODE_SEQUENCE)
+		if (sequence == NULL || sequence->type != YAML_NODE_SEQUENCE ||
+		    sequence->count > MAX_NUMBER_OF_GROUP)
 			return -1;
 		struct board_power_group *groups = table_calloc(
 			&power_groups_table, collection->keys[i],
@@ -605,7 +625,7 @@ static int build_power_groups(struct yaml_node *root)
 			const char *members = node_scalar(
 				node_child(item, "group_string"));
 
-			if (name == NULL || members == NULL)
+			if (!power_group_fits(name, members))
 				return -1;
 			groups[j].group_name = xstrdup(name);
 			groups[j].group_string = xstrdup(members);
