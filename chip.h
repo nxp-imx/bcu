@@ -163,6 +163,7 @@ struct at24cxx {
 	unsigned int capacity;
 };
 int at24cxx_erase(void* at24cxx);
+unsigned int at24cxx_capacity(const char *chip_specification);
 int at24cxx_read(void* at24cxx, unsigned char* data_buffer, unsigned int startaddr, int size, unsigned char* sn_buf);
 int at24cxx_write(void* at24cxx, unsigned char* data_buffer, unsigned int startaddr, int size, unsigned char* sn_buf);
 int at24cxx_check_board(void* at24cxx);

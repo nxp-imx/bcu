@@ -484,6 +484,45 @@ static void test_boot_numeric_options(void)
 	assert(parse_options(argv[1], 3, argv, &setting) == 0 && setting.eeprom_cfg_addr == 12);
 }
 
+static void test_boot_request_limits(void)
+{
+	struct options_setting setting = {0};
+	int calls = mock_build_calls;
+
+	set_options_default(&setting);
+	strcpy(setting.board, "s32n79rdb");
+	assert(validate_boot_request("reset", &setting) == 0);
+	assert(validate_boot_request("set_boot_mode", &setting) < 0);
+	setting.boot_mode_hex = 0;
+	setting.eeprom_cfg_addr = 108; /* The 20-byte preset ends at byte 127. */
+	assert(validate_boot_request("reset", &setting) == 0);
+	assert(validate_boot_request("get_boot_mode", &setting) < 0);
+	setting.eeprom_cfg_addr++;
+	assert(validate_boot_request("reset", &setting) < 0);
+	assert(set_boot_mode(&setting) < 0 && mock_build_calls == calls);
+	setting.boot_mode_hex = 3; /* custom */
+	setting.eeprom_cfg_addr = 127;
+	assert(validate_boot_request("init", &setting) < 0);
+	setting.boot_config_hex_size = 1;
+	setting.boot_config_hex[0] = 0xff;
+	assert(validate_boot_request("init", &setting) == 0);
+	setting.boot_config_hex_size++;
+	setting.boot_config_hex[1] = 0;
+	assert(validate_boot_request("init", &setting) < 0);
+
+	set_options_default(&setting);
+	strcpy(setting.board, "imx91qsb");
+	setting.boot_mode_hex = 0x0f;
+	assert(validate_boot_request("set_boot_mode", &setting) == 0);
+	setting.boot_mode_hex = 0x10;
+	assert(validate_boot_request("set_boot_mode", &setting) < 0);
+	assert(set_boot_mode(&setting) < 0 && mock_build_calls == calls);
+	setting.boot_mode_hex = 0;
+	setting.eeprom_cfg_addr = 0;
+	assert(validate_boot_request("set_boot_mode", &setting) < 0);
+	assert(mock_build_calls == calls);
+}
+
 static int mock_boot_read(void *device, unsigned char *data, unsigned int address,
 			  int size, unsigned char *serial)
 {
@@ -1123,6 +1162,7 @@ int main(void)
 	test_chip_specification_lookup();
 	test_custom_boot_config();
 	test_boot_numeric_options();
+	test_boot_request_limits();
 	test_boot_eeprom_errors();
 	test_command_errors();
 	test_pulse_errors();

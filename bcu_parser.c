@@ -125,7 +125,7 @@ int extract_parameter_string(const char *chip_specification,
 	return 0;
 }
 
-int extract_parameter_value(char* chip_specification, char* parameter_name)
+int extract_parameter_value(const char *chip_specification, const char *parameter_name)
 {
 	char str[MAX_CHIP_SPEC_LENGTH];
 	int status = extract_parameter_string(chip_specification, parameter_name,

@@ -250,6 +250,24 @@ int sa56004_temp_enable(void *sa56004, int enable)
 }
 
 //////////////////////////AT24CXX//////////////////////////////////
+unsigned int at24cxx_capacity(const char *spec)
+{
+	char name[32];
+	int type;
+
+	get_chip_name(spec, name, sizeof(name));
+	type = extract_parameter_value(spec, "type");
+	if (!strcmp(name, "at24c01_s32n79_rcon") && type == EEPROM_TYPE_AT24C02)
+		return 128;
+	if (strcmp(name, "at24cxx"))
+		return 0;
+	if (type == EEPROM_TYPE_AT24C02)
+		return 256;
+	if (type == EEPROM_TYPE_AT24C32)
+		return 4096;
+	return 0;
+}
+
 void* at24cxx_create(char* chip_specification, void* parent)
 {
 	struct at24cxx* at24 = (struct at24cxx*)malloc(sizeof(struct at24cxx));
@@ -266,12 +284,11 @@ void* at24cxx_create(char* chip_specification, void* parent)
 	at24->eeprom_device.eeprom_check_board = at24cxx_check_board;
 	at24->addr = extract_parameter_value(chip_specification, "addr");
 	at24->type = extract_parameter_value(chip_specification, "type");
-	if (at24->addr < 0 || at24->addr > 0x7f ||
-	    (at24->type != EEPROM_TYPE_AT24C02 && at24->type != EEPROM_TYPE_AT24C32)) {
+	at24->capacity = at24cxx_capacity(chip_specification);
+	if (at24->addr < 0 || at24->addr > 0x7f || !at24->capacity) {
 		free(at24);
 		return NULL;
 	}
-	at24->capacity = at24->type == EEPROM_TYPE_AT24C32 ? 4096 : 256;
 	return at24;
 }
 
@@ -371,7 +388,6 @@ void* at24c01_s32n79_rcon_create(char* chip_specification, void* parent)
 
 	if (!at24)
 		return NULL;
-	at24->capacity = 128;
 	/* Enable the EEPROM level translator and disable EN_CNTL_I2C. */
 	pcal = pcal9555a_create("pcal9555a{addr=0x25;port=0;pin_bitmask=0x0C;opendrain=0}", parent);
 	if (!pcal) {

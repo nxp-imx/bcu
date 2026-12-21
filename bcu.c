@@ -642,19 +642,50 @@ static int set_boot_config(struct options_setting *setting, struct board_info *b
 	return 0;
 }
 
+static int validate_boot_gpio_value(struct board_info *board, char *name, int value)
+{
+	char path[MAX_PATH_LENGTH];
+	char *leaf;
+	int mask, offset;
+
+	if (get_mapping_type(name, board) != gpio || get_path(path, name, board) < 0)
+		goto invalid;
+	leaf = strrchr(path, '/');
+	mask = extract_parameter_value(leaf ? leaf + 1 : path, "pin_bitmask");
+	if (mask < 1 || mask > 0xff || value < 0 || value > 0xff)
+		goto invalid;
+	offset = get_boot_mode_offset(mask);
+	if (value & ~(mask >> offset))
+		goto invalid;
+	return 0;
+
+invalid:
+	fprintf(stderr, "Invalid %s value or GPIO configuration\n", name);
+	return -1;
+}
+
+static int validate_gpio_boot_mode(const struct options_setting *setting, struct board_info *board)
+{
+	if (board->boot_cfg_byte_num > MAX_BOOT_CONFIG_BYTE ||
+	    validate_boot_gpio_value(board, "boot_mode", setting->boot_mode_hex))
+		return -1;
+	for (unsigned int i = 0; i < board->boot_cfg_byte_num; i++) {
+		char name[MAX_MAPPING_NAME_LENGTH];
+
+		snprintf(name, sizeof(name), "boot_cfg%u", i);
+		if (validate_boot_gpio_value(board, name, setting->boot_config_hex[i]))
+			return -1;
+	}
+	return 0;
+}
+
 static int set_gpio_boot_mode(struct options_setting *setting, struct board_info *board)
 {
 	struct gpio_device *gpio;
 	int offset, status;
 
-	if (board->boot_cfg_byte_num > MAX_BOOT_CONFIG_BYTE)
+	if (validate_gpio_boot_mode(setting, board))
 		return -1;
-	for (unsigned int i = 0; i < board->boot_cfg_byte_num; i++) {
-		if (setting->boot_config_hex[i] < 0 || setting->boot_config_hex[i] > 0xff) {
-			fprintf(stderr, "Invalid boot_cfg%u value\n", i);
-			return -1;
-		}
-	}
 	gpio = get_gpio("boot_mode", board);
 	if (!gpio) {
 		fprintf(stderr, "Could not open boot_mode GPIO\n");
@@ -674,14 +705,11 @@ static int set_gpio_boot_mode(struct options_setting *setting, struct board_info
 	return status;
 }
 
-static struct eeprom_device *open_boot_eeprom(struct board_info *board)
+static struct eeprom_device *open_boot_eeprom(char *path)
 {
 	struct eeprom_device *eeprom;
-	char path[MAX_PATH_LENGTH];
 	void *head = NULL;
 
-	if (get_path(path, "boot_mode", board) < 0)
-		return NULL;
 	eeprom = build_device_linkedlist_forward(&head, path);
 	if (!eeprom)
 		fprintf(stderr, "Could not open the boot mode EEPROM\n");
@@ -697,14 +725,21 @@ static void print_eeprom_boot_mode(const char *mode, unsigned int address,
 	printf("\n");
 }
 
-static int set_eeprom_boot_mode(struct options_setting *setting, struct board_info *board)
+struct boot_eeprom_write {
+	const char *name;
+	char path[MAX_PATH_LENGTH];
+	unsigned char data[MAX_BOOT_CONFIG_BYTE];
+	unsigned int address;
+	int count;
+};
+
+static int prepare_eeprom_boot_mode(const struct options_setting *setting,
+				     struct board_info *board, struct boot_eeprom_write *write)
 {
 	const char *name = get_boot_mode_name_from_hex(board, setting->boot_mode_hex);
-	struct boot_config *config = board->boot_configs;
-	unsigned char data[MAX_BOOT_CONFIG_BYTE];
-	struct eeprom_device *eeprom;
-	unsigned int address;
-	int count, status;
+	const struct boot_config *config = board->boot_configs;
+	const char *leaf;
+	unsigned int capacity;
 
 	while (name && config && config->name && strcmp(name, config->name))
 		config++;
@@ -712,34 +747,60 @@ static int set_eeprom_boot_mode(struct options_setting *setting, struct board_in
 		fprintf(stderr, "No EEPROM configuration for the requested boot mode\n");
 		return -1;
 	}
-	address = setting->eeprom_cfg_addr < 0 ? config->boot_config_hex[0] :
-		  (unsigned int)setting->eeprom_cfg_addr;
+	write->name = name;
+	write->address = setting->eeprom_cfg_addr < 0 ? config->boot_config_hex[0] :
+			 (unsigned int)setting->eeprom_cfg_addr;
 	if (strcmp(config->name, "custom") == 0) {
-		count = setting->boot_config_hex_size;
-		if (count < 1 || count > MAX_BOOT_CONFIG_BYTE)
+		write->count = setting->boot_config_hex_size;
+		if (write->count < 1 || write->count > MAX_BOOT_CONFIG_BYTE) {
+			fprintf(stderr, "Custom boot mode requires a list of configuration bytes\n");
 			return -1;
-		for (int i = 0; i < count; i++) {
+		}
+		for (int i = 0; i < write->count; i++) {
 			if (setting->boot_config_hex[i] < 0 || setting->boot_config_hex[i] > 0xff)
 				return -1;
-			data[i] = setting->boot_config_hex[i];
+			write->data[i] = setting->boot_config_hex[i];
 		}
 	} else {
-		count = config->actual_length - 1;
-		if (count < 1 || count >= MAX_BOOT_CONFIG_BYTE)
+		if (setting->boot_config_hex_size) {
+			fprintf(stderr, "Custom boot bytes require the custom boot mode\n");
 			return -1;
-		memcpy(data, config->boot_config_hex + 1, count);
+		}
+		write->count = config->actual_length - 1;
+		if (write->count < 1 || write->count >= MAX_BOOT_CONFIG_BYTE)
+			return -1;
+		memcpy(write->data, config->boot_config_hex + 1, write->count);
 	}
+	if (get_path(write->path, "boot_mode", board) < 0)
+		return -1;
+	leaf = strrchr(write->path, '/');
+	capacity = at24cxx_capacity(leaf ? leaf + 1 : write->path);
+	if (write->address >= capacity || (unsigned int)write->count > capacity - write->address) {
+		fprintf(stderr, "Boot configuration at 0x%x (%d bytes) exceeds the %u-byte EEPROM\n",
+			write->address, write->count, capacity);
+		return -1;
+	}
+	return 0;
+}
 
-	eeprom = open_boot_eeprom(board);
+static int set_eeprom_boot_mode(struct options_setting *setting, struct board_info *board)
+{
+	struct boot_eeprom_write write;
+	struct eeprom_device *eeprom;
+	int status;
+
+	if (prepare_eeprom_boot_mode(setting, board, &write))
+		return -1;
+	eeprom = open_boot_eeprom(write.path);
 	if (!eeprom)
 		return -1;
-	status = eeprom->eeprom_write(eeprom, data, address, count, NULL);
+	status = eeprom->eeprom_write(eeprom, write.data, write.address, write.count, NULL);
 	free_device_linkedlist_backward(&eeprom->device);
 	if (status) {
 		fprintf(stderr, "Could not write boot mode EEPROM: %d\n", status);
 		return status;
 	}
-	print_eeprom_boot_mode(name, address, data, count);
+	print_eeprom_boot_mode(write.name, write.address, write.data, write.count);
 	return 0;
 }
 
@@ -754,6 +815,41 @@ static int set_boot_mode(struct options_setting *setting)
 	if (get_mapping_type("boot_mode", board) == boot_eeprom)
 		return set_eeprom_boot_mode(setting, board);
 	return set_gpio_boot_mode(setting, board);
+}
+
+static int validate_boot_request(const char *cmd, struct options_setting *setting)
+{
+	struct board_info *board;
+	int eeprom_boot;
+
+	if (strcmp(cmd, "reset") && strcmp(cmd, "init") && strcmp(cmd, "set_boot_mode")) {
+		if (setting->eeprom_cfg_addr >= 0) {
+			fprintf(stderr, "-cfg_addr requires an EEPROM boot mode to write\n");
+			return -1;
+		}
+		return 0;
+	}
+	if (setting->boot_mode_hex < 0) {
+		if (setting->eeprom_cfg_addr >= 0 || !strcmp(cmd, "set_boot_mode")) {
+			fprintf(stderr, "Specify a boot mode to write\n");
+			return -1;
+		}
+		return 0;
+	}
+	board = get_board(setting->board);
+	if (!board)
+		return -1;
+	eeprom_boot = get_mapping_type("boot_mode", board) == boot_eeprom;
+	if (eeprom_boot) {
+		struct boot_eeprom_write write;
+
+		return prepare_eeprom_boot_mode(setting, board, &write);
+	}
+	if (setting->eeprom_cfg_addr >= 0) {
+		fprintf(stderr, "This board does not use an EEPROM boot configuration\n");
+		return -1;
+	}
+	return validate_gpio_boot_mode(setting, board);
 }
 
 static int read_boot_gpio(struct gpio_device *gpio, unsigned char *value)
@@ -804,11 +900,12 @@ static int get_eeprom_boot_mode(struct board_info *board)
 {
 	struct eeprom_device *eeprom;
 	unsigned char data[MAX_BOOT_CONFIG_BYTE];
+	char path[MAX_PATH_LENGTH];
 	int status = -1;
 
-	if (!board->boot_configs)
+	if (!board->boot_configs || get_path(path, "boot_mode", board) < 0)
 		return -1;
-	eeprom = open_boot_eeprom(board);
+	eeprom = open_boot_eeprom(path);
 	if (!eeprom)
 		return -1;
 
@@ -3844,6 +3941,10 @@ int main(int argc, char** argv)
 		return EXIT_FAILURE;
 
 	if (parse_options(cmd, argc, argv, &setting) == -1) {
+		free(setting.dumpname);
+		return EXIT_FAILURE;
+	}
+	if (validate_boot_request(cmd, &setting)) {
 		free(setting.dumpname);
 		return EXIT_FAILURE;
 	}
