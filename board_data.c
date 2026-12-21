@@ -566,7 +566,7 @@ static int build_boot_configs(struct yaml_node *root)
 			    bytes->type != YAML_NODE_SEQUENCE ||
 			    bytes->count > MAX_BOOT_CONFIG_BYTE ||
 			    parse_unsigned(length_text, &length) < 0 ||
-			    length > 0xff)
+			    length > bytes->count)
 				return -1;
 			configs[j].name = xstrdup(name);
 			if (configs[j].name == NULL)
@@ -796,6 +796,22 @@ fail:
 	return NULL;
 }
 
+static int gpio_boot_tables_match(const struct board_info *board)
+{
+	const struct boot_mode *mode = board->boot_modes;
+	const struct boot_config *config = board->boot_configs;
+
+	if (!config)
+		return 0;
+	while (mode->name && config->name) {
+		if (strcmp(mode->name, config->name))
+			return 0;
+		mode++;
+		config++;
+	}
+	return !mode->name && !config->name;
+}
+
 static int build_boards(struct yaml_node *root)
 {
 	struct yaml_node *sequence = node_child(root, "boards");
@@ -822,6 +838,7 @@ static int build_boards(struct yaml_node *root)
 		    name == NULL ||
 		    parse_unsigned(node_scalar(node_child(item, "boot_cfg_byte_num")),
 				   &boot_cfg_byte_num) < 0 ||
+		    boot_cfg_byte_num > MAX_BOOT_CONFIG_BYTE ||
 		    parse_unsigned(node_scalar(node_child(item, "reset_time_ms")),
 				   &reset_time_ms) < 0)
 			goto fail;
@@ -840,6 +857,8 @@ static int build_boards(struct yaml_node *root)
 		boards[i].gpio_on_exit = table_lookup(&gpio_on_exit_table,
 						      gpio_on_exit);
 		if (boards[i].mappings == NULL || boards[i].boot_modes == NULL)
+			goto fail;
+		if (boot_cfg_byte_num && !gpio_boot_tables_match(&boards[i]))
 			goto fail;
 	}
 	board_list = boards;

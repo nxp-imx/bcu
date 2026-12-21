@@ -254,22 +254,24 @@ char* get_boot_mode_name_from_hex(struct board_info* board, int boot_mode_hex)
 
 char* get_boot_config_name_from_hex(struct board_info* board, int *boot_config_hex, int boot_mode_hex)
 {
-	int i = 0;
+	if (!board || !board->boot_modes || !board->boot_configs ||
+	    board->boot_cfg_byte_num > MAX_BOOT_CONFIG_BYTE ||
+	    (board->boot_cfg_byte_num && !boot_config_hex))
+		return NULL;
 
-	while (board->boot_modes[i].name != NULL)
-	{
-		if (board->boot_modes[i].boot_mode_hex == boot_mode_hex)
-		{
-			unsigned int j;
-			for (j = 0; j < board->boot_cfg_byte_num; j++)
-			{
-				if (board->boot_configs[i].boot_config_hex[j] != boot_config_hex[j])
-					break;
-			}
-			if (j >= board->boot_cfg_byte_num)
-				return board->boot_configs[i].name;
+	for (size_t i = 0; board->boot_modes[i].name && board->boot_configs[i].name; i++) {
+		const struct boot_config *config = &board->boot_configs[i];
+		unsigned int j;
+
+		if (board->boot_modes[i].boot_mode_hex != boot_mode_hex ||
+		    strcmp(board->boot_modes[i].name, config->name))
+			continue;
+		for (j = 0; j < board->boot_cfg_byte_num; j++) {
+			if (config->boot_config_hex[j] != boot_config_hex[j])
+				break;
 		}
-		i++;
+		if (j == board->boot_cfg_byte_num)
+			return config->name;
 	}
 	return NULL;
 }

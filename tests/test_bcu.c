@@ -668,6 +668,25 @@ static void test_custom_boot_config(void)
 	assert(parse_options("set_boot_mode", 4, argv_value, &setting) == -1);
 }
 
+static void test_boot_config_lookup(void)
+{
+	struct boot_mode modes[] = {{"a", 1}, {"b", 1}, {"c", 2}, {0}};
+	struct boot_config configs[] = {{"a", {0}, 0}, {"b", {1}, 0}, {0}};
+	struct board_info board = {
+		.boot_modes = modes,
+		.boot_configs = configs,
+		.boot_cfg_byte_num = 1,
+	};
+	int bytes[] = {1};
+
+	assert(get_boot_config_name_from_hex(&board, bytes, 1) == configs[1].name);
+	assert(!get_boot_config_name_from_hex(&board, bytes, 2));
+	configs[1].name = "other";
+	assert(!get_boot_config_name_from_hex(&board, bytes, 1));
+	board.boot_configs = NULL;
+	assert(!get_boot_config_name_from_hex(&board, bytes, 1));
+}
+
 static void test_boot_numeric_options(void)
 {
 	struct options_setting setting = {0};
@@ -2046,6 +2065,7 @@ int main(void)
 	test_chip_specification_lookup();
 	test_device_path_reuse();
 	test_custom_boot_config();
+	test_boot_config_lookup();
 	test_boot_numeric_options();
 	test_timing_options();
 	test_ptc_temperature_option();
