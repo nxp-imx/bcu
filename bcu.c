@@ -1780,6 +1780,7 @@ struct sample_range_pin {
 	char *path;
 	int group;
 	int blocked;
+	int auto_switched;
 };
 
 struct sample_pac {
@@ -2426,8 +2427,11 @@ static int sample_autorange(struct sample_core *core)
 	for (int i = 0; i < core->num_range_pins; i++) {
 		struct sample_range_pin *pin = &core->range_pins[i];
 
-		if (decision[pin->group] == RANGE_CHANGE && sample_toggle_range_pin(core, pin->path))
+		if (decision[pin->group] != RANGE_CHANGE)
+			continue;
+		if (sample_toggle_range_pin(core, pin->path))
 			return -1;
+		core->range_pins[pin->group].auto_switched = 1;
 	}
 	return 0;
 }
@@ -2440,6 +2444,8 @@ static int sample_core_read(struct sample_core *core)
 		if (sample_sync_ranges(core, 0) || sample_configure_pacs(core)) {
 			return -1;
 		}
+		for (int i = 0; i < core->num_range_pins; i++)
+			core->range_pins[i].auto_switched = 0;
 		core->reset_flag = 0;
 	}
 	if (!core->num_active_pacs) {
@@ -2547,10 +2553,15 @@ static void sample_core_free(struct sample_core *core)
 static int sample_toggle_range(struct sample_core *core, int rail_index)
 {
 	const char *previous = NULL;
+	int pin = core->rails[rail_index].range_pin;
 
-	/* An automatic switch in this frame has not been synced yet. */
-	if (core->reset_flag)
-		return 0;
+	/* Only suppress a second switch of the same unsynced group. */
+	if (pin >= 0) {
+		int group = core->range_pins[pin].group;
+
+		if (core->range_pins[group].auto_switched)
+			return 0;
+	}
 	for (int p = 0; p < 2; p++) {
 		int gpio_id = core->rails[rail_index].sr_gpio[p];
 		char *path;

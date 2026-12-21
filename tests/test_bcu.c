@@ -1546,6 +1546,43 @@ static void test_sample_autorange(void)
 	mock_vsense = NULL;
 }
 
+static void test_sample_independent_range_switch(void)
+{
+	struct mapping mappings[] = {
+		{"first", power, "/mock-bus0/pac1934{group=1;sensor=1;addr=0x10;rsense1=10;sensor2=2;rsense2=100}", 1},
+		{"second", power, "/mock-bus0/pac1934{group=1;sensor=3;addr=0x10;rsense1=10;sensor2=4;rsense2=100}", 2},
+		{"SR_first", gpio, "/mock-sr", 0},
+		{"SR_second", gpio, "/mock-srd", 0},
+		{0},
+	};
+	struct board_info board = {.mappings = mappings};
+	struct options_setting setting = {
+		.autoranging = 1, .use_hwfilter = 1, .use_bipolar = 1,
+	};
+	struct sample_core core;
+	uint16_t sense[MAX_PAC193X_CHANNELS];
+
+	mock_vsense = sense;
+	mock_sr_level = mock_srd_level = 1;
+	mock_gpio_writes = 0;
+	mock_clock += 1000000;
+	assert(sample_core_init(&core, &setting, &board) == 0);
+
+	mock_range_currents(sense, 700, 900);
+	assert(sample_core_read(&core) == 0 && core.reset_flag);
+	assert(mock_gpio_writes == 1 && !mock_sr_level && mock_srd_level);
+	assert(sample_toggle_range(&core, 0) == 0 && mock_gpio_writes == 1);
+	assert(sample_toggle_range(&core, 1) == 0 && mock_gpio_writes == 2);
+	assert(!mock_sr_level && !mock_srd_level && core.sr_level[0] == 1 && core.sr_level[1] == 1);
+
+	mock_range_currents(sense, 900, 900);
+	assert(sample_core_read(&core) == 0 && !core.reset_flag);
+	assert(core.sr_level[0] == 0 && core.sr_level[1] == 0);
+	assert(sample_toggle_range(&core, 0) == 0 && mock_gpio_writes == 3);
+	sample_core_free(&core);
+	mock_vsense = NULL;
+}
+
 void test_i2c_transactions(void);
 void test_port_open(void);
 
@@ -1584,6 +1621,7 @@ int main(void)
 	test_sample_csv();
 	test_sample_capture();
 	test_sample_autorange();
+	test_sample_independent_range_switch();
 	test_i2c_transactions();
 	test_port_open();
 	puts("All regression tests passed.");
