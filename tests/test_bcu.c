@@ -1683,6 +1683,33 @@ static void test_sample_independent_range_switch(void)
 	mock_vsense = NULL;
 }
 
+static void test_redirected_help(void)
+{
+	FILE *output = tmpfile();
+	char line[256];
+	int status;
+	pid_t child;
+
+	assert(output && fflush(stdout) == 0);
+	child = fork();
+	assert(child >= 0);
+	if (!child) {
+		char *args[] = {"bcu", "-h", NULL};
+
+		assert(dup2(fileno(output), STDOUT_FILENO) == STDOUT_FILENO);
+		_exit(bcu_cli_main(2, args));
+	}
+	assert(waitpid(child, &status, 0) == child);
+	assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	rewind(output);
+	assert(fgets(line, sizeof(line), output) && !strncmp(line, "version ", 8));
+	assert(fgets(line, sizeof(line), output) && !strcmp(line, "Usage:\n"));
+	while (fgets(line, sizeof(line), output)) {
+		assert(!strchr(line, '\x1b'));
+	}
+	assert(!ferror(output) && fclose(output) == 0);
+}
+
 static void test_monitor_terminal_restore(int signo)
 {
 	int master = posix_openpt(O_RDWR | O_NOCTTY);
@@ -1726,6 +1753,7 @@ int main(void)
 {
 	setbuf(stdin, NULL);
 	assert(load_board_data() == 0);
+	test_redirected_help();
 	test_board_lookup();
 	test_option_string_bounds();
 	test_optional_board_eeprom();

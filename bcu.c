@@ -111,6 +111,7 @@ char* g_vt_home = (char*)"\x1B[H";
 void clean_vt_color()
 {
 	g_vt_red = (char*)"";
+	g_vt_dark_red = g_vt_red;
 	g_vt_green = g_vt_red;
 	g_vt_yellow = g_vt_red;
 	g_vt_kcyn = g_vt_red;
@@ -123,6 +124,7 @@ void clean_vt_color()
 	g_vt_clear = (char*)"\n";
 	g_vt_clear_remain = (char*)"\n";
 	g_vt_clear_line = (char*)"\n";
+	g_vt_return_last_line = g_vt_red;
 	g_vt_home = (char*)"\n";
 }
 
@@ -4231,38 +4233,34 @@ static int lsftdi(struct options_setting *setting)
 	return 0;
 }
 
-static int enable_vt_mode()
+static int enable_vt_mode(void)
 {
 #ifdef _WIN32
-	// Set output mode to handle virtual terminal sequences
 	HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
-	if (hOut == INVALID_HANDLE_VALUE)
-	{
-		clean_vt_color();
-		return -1;
-	}
+	DWORD dwMode;
 
-	DWORD dwMode = 0;
-	if (!GetConsoleMode(hOut, &dwMode))
-	{
+	if (hOut == NULL || hOut == INVALID_HANDLE_VALUE) {
 		clean_vt_color();
-		return -1;
+		return 0;
+	}
+	if (!GetConsoleMode(hOut, &dwMode)) {
+		DWORD error = GetLastError();
+
+		clean_vt_color();
+		return error == ERROR_INVALID_HANDLE ? 0 : -1;
 	}
 
 	dwMode |= ENABLE_VIRTUAL_TERMINAL_PROCESSING;
-	if (!SetConsoleMode(hOut, dwMode))
-	{
+	if (!SetConsoleMode(hOut, dwMode)) {
 		clean_vt_color();
 		return -1;
 	}
-	return 0;
 #else
 	if (!isatty(STDOUT_FILENO)) {
 		clean_vt_color();
-		return -1;
 	}
-	return 0;
 #endif
+	return 0;
 }
 
 void notice_print(struct options_setting* setting, char* cmd)
@@ -4571,9 +4569,8 @@ int main(int argc, char** argv)
 
 	print_version();
 
-	if (enable_vt_mode())
-	{
-		printf("Your console don't support VT mode, fall back to verbose mode");
+	if (enable_vt_mode()) {
+		fprintf(stderr, "Could not enable console VT mode\n");
 	}
 
 	char yamfile[MAX_PATH_LENGTH];
