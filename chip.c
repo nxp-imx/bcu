@@ -71,6 +71,9 @@ static int i2c_finish(struct i2c_device *bus, int status)
 {
 	int stop_status = bus->i2c_stop(bus);
 
+	/* A STOP failure is a transport error even if the slave had NACKed. */
+	if (stop_status && status == I2C_NACK)
+		return stop_status;
 	return status ? status : stop_status;
 }
 
@@ -302,13 +305,30 @@ int at24cxx_erase(void* at24cxx)
 	return at24cxx_write(at24cxx, buf, 0, 64, NULL);
 }
 
-static int at24cxx_set_address(struct at24cxx *at24, struct i2c_device *bus,
-			       unsigned int addr)
+/* Start and select the device, or issue STOP before returning an error. */
+static int at24cxx_begin(struct at24cxx *at24, struct i2c_device *bus)
 {
-	if (bus->i2c_write(bus, at24->addr << 1, I2C_TYPE_AT24))
-		return -10;
-	if (at24->type == EEPROM_TYPE_AT24C32 && bus->i2c_write(bus, addr >> 8, I2C_TYPE_AT24))
-		return -1;
+	int status = bus->i2c_start(bus);
+
+	if (status)
+		return i2c_finish(bus, status);
+	status = bus->i2c_write(bus, at24->addr << 1, I2C_TYPE_AT24);
+	if (status == I2C_NACK) {
+		status = bus->i2c_stop(bus);
+		return status ? status : AT24_EEPROM_ADDRESS_NACK;
+	}
+	return status ? i2c_finish(bus, status) : 0;
+}
+
+static int at24cxx_set_word_address(struct at24cxx *at24, struct i2c_device *bus,
+				    unsigned int addr)
+{
+	if (at24->type == EEPROM_TYPE_AT24C32) {
+		int status = bus->i2c_write(bus, addr >> 8, I2C_TYPE_AT24);
+
+		if (status)
+			return status;
+	}
 	return bus->i2c_write(bus, (unsigned char)addr, I2C_TYPE_AT24);
 }
 
@@ -324,9 +344,10 @@ int at24cxx_read(void* at24cxx, unsigned char* data_buffer, unsigned int startad
 	if (sn_buf)
 		sn_buf[0] = '\0'; /* The AT24 devices have no USB serial number. */
 
-	status = bus->i2c_start(bus);
-	if (!status)
-		status = at24cxx_set_address(at24, bus, startaddr);
+	status = at24cxx_begin(at24, bus);
+	if (status)
+		return status;
+	status = at24cxx_set_word_address(at24, bus, startaddr);
 	if (!status)
 		status = bus->i2c_start(bus);
 	if (!status)
@@ -353,10 +374,11 @@ int at24cxx_write(void* at24cxx, unsigned char* data_buffer, unsigned int starta
 	while (i < size) {
 		/* Keep the existing eight-byte page limit and write-cycle delay. */
 		int len = 8 - (startaddr + i) % 8;
-		int status = bus->i2c_start(bus);
+		int status = at24cxx_begin(at24, bus);
 
-		if (!status)
-			status = at24cxx_set_address(at24, bus, startaddr + i);
+		if (status)
+			return status;
+		status = at24cxx_set_word_address(at24, bus, startaddr + i);
 		for (; !status && i < size && len > 0; i++, len--)
 			status = bus->i2c_write(bus, data_buffer[i], I2C_TYPE_AT24);
 		status = i2c_finish(bus, status);
@@ -372,11 +394,9 @@ int at24cxx_check_board(void* at24cxx)
 {
 	struct at24cxx* at24 = at24cxx;
 	struct i2c_device *bus = (void *)at24->eeprom_device.device.parent;
-	int status = bus->i2c_start(bus);
+	int status = at24cxx_begin(at24, bus);
 
-	if (!status)
-		status = bus->i2c_write(bus, at24->addr << 1, I2C_TYPE_AT24);
-	return i2c_finish(bus, status);
+	return status ? status : bus->i2c_stop(bus);
 }
 
 //////////////////////////24c01 S32N79RDB RCON//////////////////////////////////
@@ -888,7 +908,7 @@ int ft4232h_i2c_write(void *ft4232h, unsigned char data, int type)
 	*end++ = MPSSE_CMD_SEND_IMMEDIATE;
 	len = (int)(end - buffer);
 	if (ft_write(ft->ftdi_info, buffer, len) != len ||
-	    mpsse_read_exact(ft->ftdi_info, &ack, 1) || (ack & 1)) {
+	    mpsse_read_exact(ft->ftdi_info, &ack, 1)) {
 		return -1;
 	}
 #ifdef _WIN32
@@ -896,7 +916,7 @@ int ft4232h_i2c_write(void *ft4232h, unsigned char data, int type)
 #endif
 		if (ft_clear_buffer(ft->ftdi_info))
 			return -1;
-	return 0;
+	return (ack & 1) ? I2C_NACK : 0;
 }
 
 int ft4232h_i2c_start(void *ft4232h)

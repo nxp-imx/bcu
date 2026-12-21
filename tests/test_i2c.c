@@ -120,7 +120,7 @@ static struct {
 	unsigned char commands[1024], reply[3 + sizeof(sample) + 1];
 	int command_len, reply_len, consumed;
 	int writes, reads, purges;
-	int read_limit, empty_read, short_write;
+	int read_limit, empty_read, short_write_at, read_status, clear_status;
 } mock;
 
 int test_i2c_ft_write(struct ftdi_info *ftdi, unsigned char *data, int size)
@@ -134,7 +134,7 @@ int test_i2c_ft_write(struct ftdi_info *ftdi, unsigned char *data, int size)
 	mock.writes++;
 	mock.command_len = size;
 	memcpy(mock.commands, data, size);
-	return size - mock.short_write;
+	return size - (mock.writes == mock.short_write_at);
 }
 
 int test_i2c_ft_read(struct ftdi_info *ftdi, unsigned char *data, int size)
@@ -142,7 +142,9 @@ int test_i2c_ft_read(struct ftdi_info *ftdi, unsigned char *data, int size)
 	int count = mock.reply_len - mock.consumed;
 
 	mock.reads++;
-	assert(ftdi == &mock_ftdi && mock.writes == 1 && mock.reads <= 32 && size > 0);
+	assert(ftdi == &mock_ftdi && mock.writes > 0 && mock.reads <= 32 && size > 0);
+	if (mock.read_status)
+		return mock.read_status;
 	if (mock.reads == mock.empty_read)
 		return 0;
 	if (count > size)
@@ -158,6 +160,8 @@ int test_i2c_ft_clear_buffer(struct ftdi_info *ftdi)
 {
 	assert(ftdi == &mock_ftdi);
 	mock.purges++;
+	if (mock.clear_status)
+		return mock.clear_status;
 	mock.reply_len = mock.consumed;
 	return 0;
 }
@@ -314,8 +318,43 @@ static void test_muxes(struct i2c_device *bus)
 	}
 }
 
+static void test_at24_transport(struct i2c_device *bus)
+{
+	static const struct {
+		int short_write_at, no_reply, read_status, clear_status, result;
+	} cases[] = {
+		{.result = AT24_EEPROM_ADDRESS_NACK},
+		{.short_write_at = 1, .result = -1}, /* START */
+		{.short_write_at = 2, .result = -1}, /* Initial address */
+		{.short_write_at = 3, .result = -1}, /* STOP after an observed NACK */
+		{.no_reply = 1, .result = -1},
+		{.read_status = -7, .result = -1},
+		{.clear_status = -3, .result = -1}, /* NACK followed by USB purge failure */
+	};
+	struct at24cxx *at24 = at24cxx_create("at24cxx{addr=0x50;type=0}", bus);
+	unsigned char data = 0xa5;
+
+	assert(at24);
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		memset(&mock, 0, sizeof(mock));
+		mock.reply[0] = 0x81;
+		mock.reply_len = !cases[i].no_reply;
+		mock.short_write_at = cases[i].short_write_at;
+		mock.read_status = cases[i].read_status;
+		mock.clear_status = cases[i].clear_status;
+		assert(at24cxx_read(at24, &data, 0, sizeof(data), NULL) == cases[i].result);
+		assert(data == 0xa5 && mock.command_len == MPSSE_STOP_SIZE);
+		assert(mock.writes == (mock.short_write_at == 1 ? 2 : 3));
+	}
+	memset(&mock, 0, sizeof(mock));
+	mock.reply[0] = 0x80; /* Only the low bit carries the ACK. */
+	mock.reply_len = 1;
+	assert(at24cxx_check_board(at24) == 0 && mock.writes == 3 && mock.purges == 1);
+	free(at24);
+}
+
 static struct {
-	int steps, fail_at, stops, stop_status, reads, writes;
+	int steps, fail_at, stops, stop_status, reads, writes, write_status;
 } at24_io;
 static int legacy_type = I2C_TYPE_AT24;
 
@@ -337,7 +376,7 @@ static int at24_write(void *bus, unsigned char data, int type)
 	(void)data;
 	assert(type == legacy_type);
 	at24_io.writes++;
-	return at24_start(bus);
+	return at24_start(bus) ? (at24_io.write_status ? at24_io.write_status : -1) : 0;
 }
 
 static int at24_read(void *bus, unsigned char *data, int nack, int type)
@@ -358,6 +397,7 @@ static void test_at24_errors(void)
 		.i2c_write = at24_write, .i2c_read = at24_read,
 	};
 	struct at24cxx *at24 = at24cxx_create("at24cxx{addr=0x50;type=0}", &bus);
+	const int late_nack_steps[] = {3, 5}; /* Word address and repeated START read address. */
 	unsigned char data[2] = {0};
 
 	assert(at24);
@@ -365,12 +405,30 @@ static void test_at24_errors(void)
 	for (int i = 1; i <= 7; i++) {
 		memset(&at24_io, 0, sizeof(at24_io));
 		at24_io.fail_at = i;
-		assert(at24cxx_read(at24, data, 0, sizeof(data), NULL) < 0);
+		assert(at24cxx_read(at24, data, 0, sizeof(data), NULL) == -1);
 		assert(at24_io.steps == i && at24_io.stops == 1);
 	}
+	for (size_t i = 0; i < sizeof(late_nack_steps) / sizeof(late_nack_steps[0]); i++) {
+		memset(&at24_io, 0, sizeof(at24_io));
+		at24_io.fail_at = late_nack_steps[i];
+		at24_io.write_status = I2C_NACK;
+		assert(at24cxx_read(at24, data, 0, sizeof(data), NULL) == I2C_NACK);
+		assert(at24_io.steps == late_nack_steps[i] && at24_io.stops == 1);
+	}
+	memset(&at24_io, 0, sizeof(at24_io));
+	at24_io.fail_at = 2;
+	at24_io.write_status = I2C_NACK;
+	assert(at24cxx_write(at24, data, 0, sizeof(data), NULL) == AT24_EEPROM_ADDRESS_NACK);
+	assert(at24_io.steps == 2 && at24_io.stops == 1 && at24_io.writes == 1);
 	memset(&at24_io, 0, sizeof(at24_io));
 	at24_io.fail_at = 4; /* First data byte. Do not start a later page. */
-	assert(at24cxx_write(at24, data, 7, sizeof(data), NULL) < 0);
+	assert(at24cxx_write(at24, data, 7, sizeof(data), NULL) == -1);
+	assert(at24_io.steps == 4 && at24_io.stops == 1 && at24_io.writes == 3);
+	memset(&at24_io, 0, sizeof(at24_io));
+	at24_io.fail_at = 4;
+	at24_io.write_status = I2C_NACK;
+	at24_io.stop_status = -7;
+	assert(at24cxx_write(at24, data, 7, sizeof(data), NULL) == -7);
 	assert(at24_io.steps == 4 && at24_io.stops == 1 && at24_io.writes == 3);
 	memset(&at24_io, 0, sizeof(at24_io));
 	at24_io.stop_status = -1;
@@ -403,12 +461,21 @@ static void test_expander_errors(void)
 	at24_io.fail_at = 3;
 	assert(gpio_expander_write_reg(&bus, 0x20, 1, data) < 0);
 	assert(at24_io.steps == 3 && at24_io.stops == 1);
+	memset(&at24_io, 0, sizeof(at24_io));
+	at24_io.fail_at = 2;
+	at24_io.write_status = I2C_NACK;
+	assert(gpio_expander_write_reg(&bus, 0x20, 1, data) == I2C_NACK);
+	assert(at24_io.steps == 2 && at24_io.stops == 1);
 	legacy_type = I2C_TYPE_AT24;
 }
 
 void test_i2c_transactions(void)
 {
 	struct ft4232h bus = {
+		.i2c_device.i2c_read = ft4232h_i2c_read,
+		.i2c_device.i2c_write = ft4232h_i2c_write,
+		.i2c_device.i2c_start = ft4232h_i2c_start,
+		.i2c_device.i2c_stop = ft4232h_i2c_stop,
 		.i2c_device.i2c_transfer = ft4232h_i2c_transfer,
 		.ftdi_info = &mock_ftdi,
 		.dir_bitmask = PIN_DIRECTIONS,
@@ -450,7 +517,7 @@ void test_i2c_transactions(void)
 	expect_rejected_block(&bus);
 	expect_io(RETRIED, 1);
 	prepare_io(3, 1);
-	mock.short_write = 1;
+	mock.short_write_at = 1;
 	expect_rejected_block(&bus);
 	expect_io(0, 1);
 
@@ -462,6 +529,7 @@ void test_i2c_transactions(void)
 	expect_io(RETRIED, 1);
 
 	test_muxes(&bus.i2c_device);
+	test_at24_transport(&bus.i2c_device);
 	test_at24_errors();
 	test_expander_errors();
 	free(pac);

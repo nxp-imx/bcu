@@ -51,10 +51,13 @@ struct device {
 #define I2C_TYPE_TEMP		4
 #define I2C_TYPE_PTC		5
 
+#define I2C_NACK (-2)
+
 struct i2c_device {
 	struct device device;
 	int (*i2c_read)(void*, unsigned char*, int, int); //Read one byte, give ack/nack
-	int (*i2c_write)(void*, unsigned char, int); //Write one byte, check ack/nack
+	/* Byte write returns 0 for ACK, I2C_NACK for a slave NACK, or another error. */
+	int (*i2c_write)(void*, unsigned char, int);
 	int (*i2c_start)(void*);
 	int (*i2c_stop)(void*); //sending Start/Stop Condition
 	/* Register/command write, optionally followed by a repeated-start read. */
@@ -155,6 +158,9 @@ enum eeprom_type {
 	EEPROM_TYPE_AT24C02,
 	EEPROM_TYPE_AT24C32,
 };
+
+/* The AT24 NACKed the initial device address and STOP succeeded. */
+#define AT24_EEPROM_ADDRESS_NACK (-10)
 
 struct at24cxx {
 	struct eeprom_device eeprom_device;

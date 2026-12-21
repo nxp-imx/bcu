@@ -31,6 +31,7 @@ static int mock_probe_status;
 static int mock_boot_reads, mock_boot_writes, mock_boot_status;
 static int mock_id_count, mock_id_matches[2];
 static const char *const mock_ids[] = {"1-2.1", "1-2.2"};
+static const struct ftdi_eeprom_user_area *mock_id_identity;
 
 static uint64_t mock_clock, mock_sleep;
 static int mock_path_changes, mock_io_us, mock_read_fail;
@@ -223,9 +224,9 @@ int test_bcu_eeprom_checkboard(struct eeprom_device *device,
 		for (int i = 0; i < mock_id_count; i++) {
 			if (strcmp(GV_LOCATION_ID, mock_ids[i]) != 0)
 				continue;
-			if (mock_id_matches[i] == 2)
-				return -1; /* A transport failure cannot rule out a match. */
-			return mock_id_matches[i] && data == get_board("imx91qsb")->eeprom_data ?
+			if (mock_id_matches[i] < 0)
+				return mock_id_matches[i];
+			return mock_id_matches[i] && data == mock_id_identity ?
 			       0 : BCU_EEPROM_MODEL_MISMATCH;
 		}
 		assert(0);
@@ -294,7 +295,8 @@ static void test_optional_board_eeprom(void)
 	};
 	struct ftdi_eeprom_user_area data = {0};
 	struct board_info board = {.mappings = mappings, .eeprom_data = &data};
-	int statuses[] = {0, -1, -10, BCU_EEPROM_REV_MISMATCH, BCU_EEPROM_MODEL_MISMATCH,
+	int statuses[] = {0, -1, AT24_EEPROM_ADDRESS_NACK,
+			  BCU_EEPROM_REV_MISMATCH, BCU_EEPROM_MODEL_MISMATCH,
 			  BCU_EEPROM_INVALID, FTDI_EEPROM_NOT_PROGRAMMED};
 
 	mock_build_calls = 0;
@@ -341,6 +343,7 @@ static void test_auto_board_selection(void)
 
 	strcpy(setting.board, "imx91qsb");
 	assert(select_auto_board(&setting, NO_ID) < 0);
+	mock_id_identity = get_board(setting.board)->eeprom_data;
 	mock_id_count = 2;
 	assert(select_auto_board(&setting, NO_ID) < 0);
 	assert(GV_LOCATION_ID[0] == '\0');
@@ -350,7 +353,7 @@ static void test_auto_board_selection(void)
 	mock_id_matches[1] = 1;
 	assert(select_auto_board(&setting, NO_ID) < 0);
 	assert(GV_LOCATION_ID[0] == '\0');
-	mock_id_matches[1] = 2;
+	mock_id_matches[1] = -1; /* A transport failure cannot rule out a match. */
 	assert(select_auto_board(&setting, NO_ID) < 0);
 	assert(GV_LOCATION_ID[0] == '\0');
 	assert(strcmp(setting.board, "imx91qsb") == 0);
@@ -371,6 +374,28 @@ static void test_auto_board_selection(void)
 
 	mock_id_count = 0;
 	GV_LOCATION_ID[0] = '\0';
+}
+
+static void test_auto_board_at24_probe(void)
+{
+	struct options_setting setting = {0};
+	struct board_info *board = get_board("imx8dxlevk");
+
+	assert(board && get_mapping_type("at24cxx", board) == bcu_eeprom);
+	strcpy(setting.board, board->name);
+	mock_id_identity = board->eeprom_data;
+	mock_id_count = 2;
+	mock_id_matches[0] = AT24_EEPROM_ADDRESS_NACK;
+	mock_id_matches[1] = 1;
+	assert(select_auto_board(&setting, NO_ID) == 0);
+	assert(!strcmp(GV_LOCATION_ID, mock_ids[1]));
+
+	/* Neither a transport error nor a NACK after the address rules it out. */
+	mock_id_matches[0] = -1;
+	assert(select_auto_board(&setting, NO_ID) < 0 && !GV_LOCATION_ID[0]);
+	mock_id_matches[0] = I2C_NACK;
+	assert(select_auto_board(&setting, NO_ID) < 0 && !GV_LOCATION_ID[0]);
+	mock_id_count = 0;
 }
 
 static void test_parameter_strings(void)
@@ -1598,6 +1623,7 @@ int main(void)
 	test_optional_board_eeprom();
 	test_board_identity_validation();
 	test_auto_board_selection();
+	test_auto_board_at24_probe();
 	test_parameter_strings();
 	test_chip_specification_lookup();
 	test_custom_boot_config();

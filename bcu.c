@@ -3923,7 +3923,8 @@ int check_board_eeprom(struct board_info* board, int retmode)
 			return 0;
 		if (status == BCU_EEPROM_MODEL_MISMATCH || status == BCU_EEPROM_REV_MISMATCH) {
 			mismatch = status;
-		} else if (status == -10 || status == FTDI_EEPROM_NOT_PROGRAMMED ||
+		} else if (status == AT24_EEPROM_ADDRESS_NACK ||
+			   status == FTDI_EEPROM_NOT_PROGRAMMED ||
 			   status == BCU_EEPROM_INVALID) {
 			absent = status;
 		} else if (!failed) {
@@ -4371,7 +4372,7 @@ static int validate_board_identity(struct options_setting *setting, int selectio
 		fprintf(stderr, "Could not recheck the detected board identity (%d)\n", status);
 		return -1;
 	}
-	if (status == -10)
+	if (status == AT24_EEPROM_ADDRESS_NACK)
 		return 0;
 	if (status == BCU_EEPROM_INVALID || status == FTDI_EEPROM_NOT_PROGRAMMED) {
 		fprintf(stderr, "No usable EEPROM identity; using the explicitly selected board %s\n",
