@@ -118,7 +118,7 @@ int get_board_numer(void);
 struct board_info* get_board(char* board_name);
 /*given board_info, and the desired variable name, find the coresponding path of the variable*/
 int get_path(char* path, char* item_name, struct board_info* board);
-/*set path of the item*/
+/* Replace the item's heap-owned path, leaving it unchanged on failure. */
 int set_path(char* path, char* item_name, struct board_info* board);
 /*get the item location by item_name*/
 int get_item_location(char* item_name, struct board_info* board);

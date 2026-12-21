@@ -150,19 +150,26 @@ int get_path(char* path, char* item_name, struct board_info* board)
 
 int set_path(char* path, char* item_name, struct board_info* board)
 {
-	int i = 0;
-	while (board->mappings[i].name != NULL)
-	{
-		if (strcmp(item_name, board->mappings[i].name) == 0)
-		{
-			board->mappings[i].path = malloc(sizeof(char) * MAX_PATH_LENGTH);
-			strcpy(board->mappings[i].path, path);
-			return 0;
-		}
-		i++;
-	}
-	//printf("gpio/power not found\n");
-	return -1;
+	size_t length;
+	char *replacement;
+	int index;
+
+	if (!path || !item_name || !board || !board->mappings)
+		return -1;
+	length = strlen(path);
+	if (length >= MAX_PATH_LENGTH)
+		return -1;
+	index = get_item_location(item_name, board);
+	if (index < 0)
+		return -1;
+
+	replacement = malloc(length + 1);
+	if (!replacement)
+		return -1;
+	memcpy(replacement, path, length + 1);
+	free(board->mappings[index].path);
+	board->mappings[index].path = replacement;
+	return 0;
 }
 
 int get_gpio_info_by_initid(char* gpio_name, char* path, int initid, struct board_info* board)

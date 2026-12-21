@@ -262,6 +262,26 @@ static void test_board_lookup(void)
 	assert(get_board(long_name) == NULL);
 }
 
+static void test_mapping_path_replacement(void)
+{
+	struct mapping mappings[] = { {.name = "rail"}, {0} };
+	struct board_info board = {.mappings = mappings};
+	char long_path[MAX_PATH_LENGTH + 1];
+	char *saved;
+
+	assert(set_path("/old", "rail", &board) == 0);
+	assert(set_path(mappings[0].path, "rail", &board) == 0);
+	assert(!strcmp(mappings[0].path, "/old"));
+	assert(set_path("/new", "rail", &board) == 0);
+	saved = mappings[0].path;
+	memset(long_path, 'x', sizeof(long_path) - 1);
+	long_path[sizeof(long_path) - 1] = '\0';
+	assert(set_path(long_path, "rail", &board) < 0);
+	assert(set_path("/other", "missing", &board) < 0);
+	assert(mappings[0].path == saved && !strcmp(saved, "/new"));
+	free(saved);
+}
+
 static int parse_test_option(const char *prefix, size_t length, int board_id)
 {
 	struct options_setting setting = {0};
@@ -1993,6 +2013,7 @@ int main(void)
 	test_invalid_command(4, upgrade);
 	test_invalid_command(3, uuu);
 	test_board_lookup();
+	test_mapping_path_replacement();
 	test_option_string_bounds();
 	test_optional_board_eeprom();
 	test_board_identity_validation();
