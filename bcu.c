@@ -1769,6 +1769,13 @@ struct sample_channel {
 struct sample_rail {
 	struct sample_channel sense[2]; /* primary and alternate shunt */
 	int sr_gpio[2]; /* SR_ and optional SRD_ */
+	int range_pin;
+};
+
+struct sample_range_pin {
+	char *path;
+	int group;
+	int blocked;
 };
 
 struct sample_pac {
@@ -1810,6 +1817,8 @@ struct sample_core {
 	struct sample_rail rails[MAX_NUMBER_OF_MAPPING];
 	int active_rails[MAX_NUMBER_OF_MAPPING];
 	int num_active_rails;
+	struct sample_range_pin range_pins[MAX_NUMBER_OF_MAPPING];
+	int num_range_pins;
 	struct sample_pac pacs[MAX_NUMBER_OF_POWER];
 	int active_pacs[MAX_NUMBER_OF_POWER];
 	int num_pacs, num_active_pacs;
@@ -2017,6 +2026,7 @@ static int sample_build_plan(struct sample_core *core)
 			continue;
 		}
 		rail = &core->rails[i];
+		rail->range_pin = -1;
 		sensor = extract_parameter_value(leaf + 1, "sensor");
 		group2 = extract_parameter_value(leaf + 1, "group2");
 		sensor2 = extract_parameter_value(leaf + 1, "sensor2");
@@ -2072,6 +2082,77 @@ static int sample_build_plan(struct sample_core *core)
 		}
 	}
 	return 0;
+}
+
+static int sample_find_range_pin(struct sample_core *core, const char *path)
+{
+	for (int i = 0; i < core->num_range_pins; i++) {
+		if (strcmp(path, core->range_pins[i].path) == 0)
+			return i;
+	}
+	return -1;
+}
+
+static int sample_add_range_pin(struct sample_core *core, int gpio)
+{
+	char *path = core->board->mappings[gpio].path;
+	int pin = sample_find_range_pin(core, path);
+
+	if (pin >= 0)
+		return pin;
+	/* Each unique path is backed by at least one mapping. */
+	pin = core->num_range_pins++;
+	core->range_pins[pin].path = path;
+	core->range_pins[pin].group = pin;
+	return pin;
+}
+
+static void sample_build_range_groups(struct sample_core *core)
+{
+	if (!core->setting->autoranging || core->setting->rangefixed)
+		return;
+
+	for (int r = 0; r < core->num_active_rails; r++) {
+		struct sample_rail *rail = &core->rails[core->active_rails[r]];
+		int group, other;
+
+		if (rail->sr_gpio[0] < 0)
+			continue;
+		rail->range_pin = sample_add_range_pin(core, rail->sr_gpio[0]);
+		if (rail->sr_gpio[1] < 0)
+			continue;
+		group = core->range_pins[rail->range_pin].group;
+		other = sample_add_range_pin(core, rail->sr_gpio[1]);
+		other = core->range_pins[other].group;
+		if (other == group)
+			continue;
+
+		/* SR and SRD must change together, including pins shared by other rails. */
+		for (int i = 0; i < core->num_range_pins; i++) {
+			if (core->range_pins[i].group == other)
+				core->range_pins[i].group = group;
+		}
+	}
+
+	/* Do not switch a shared shunt without a reading for every affected rail. */
+	for (struct mapping *m = core->board->mappings; m->name; m++) {
+		static const char *const prefixes[] = {"SR_", "SRD_"};
+
+		if (m->type != power || m->initinfo)
+			continue;
+		for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
+			char name[MAX_MAPPING_NAME_LENGTH + 4];
+			int gpio, pin;
+
+			snprintf(name, sizeof(name), "%s%s", prefixes[i], m->name);
+			gpio = get_item_location(name, core->board);
+			if (gpio < 0)
+				continue;
+			pin = sample_find_range_pin(core, core->board->mappings[gpio].path);
+			if (pin >= 0)
+				core->range_pins[core->range_pins[pin].group].blocked = 1;
+		}
+	}
 }
 
 static int sample_sync_ranges(struct sample_core *core, int initial)
@@ -2262,6 +2343,7 @@ static int sample_core_init(struct sample_core *core,
 	if (core->num_of_groups < 0 || sample_build_plan(core) || sample_sync_ranges(core, 1)) {
 		return -1;
 	}
+	sample_build_range_groups(core);
 	if (setting->temperature) {
 		int temp = get_item_location("temp", board);
 
@@ -2273,6 +2355,79 @@ static int sample_core_init(struct sample_core *core,
 		}
 	}
 	return sample_configure_pacs(core);
+}
+
+static int sample_toggle_range_pin(struct sample_core *core, char *path)
+{
+	struct gpio_device *gpio = sample_select_path(core, path);
+	unsigned char data;
+	int status = get_gpiod(gpio, &data);
+
+	if (!status)
+		status = set_gpiod(gpio, data == 0);
+	if (status) {
+		fprintf(stderr, "monitor: could not switch sense range at %s (%d)\n", path, status);
+		return -1;
+	}
+	msleep(2);
+	/* Keep this frame's rail levels until the next sample syncs the GPIOs. */
+	core->reset_flag = 1;
+	return 0;
+}
+
+static int sample_autorange(struct sample_core *core)
+{
+	enum { RANGE_CHANGE = 1, RANGE_BLOCK = 2 };
+	unsigned char decision[MAX_NUMBER_OF_MAPPING] = {0};
+
+	if (!core->setting->autoranging || core->setting->rangefixed || !core->num_range_pins)
+		return 0;
+
+	for (int r = 0; r < core->num_active_rails; r++) {
+		int i = core->active_rails[r];
+		const struct sample_rail *rail = &core->rails[i];
+		int range = core->sr_level[i] == 0;
+		const struct sample_channel *sense = &rail->sense[range];
+		const struct sample_channel *alternate = &rail->sense[!range];
+		const struct pac193x_reg_data *data;
+		double current;
+		int group;
+
+		if (rail->range_pin < 0)
+			continue;
+		group = core->range_pins[rail->range_pin].group;
+		if (core->range_pins[group].blocked)
+			continue;
+		if (core->sr_level[i] < 0 || alternate->rsense <= 0 || alternate->pac_index < 0 ||
+		    alternate->pac_index >= core->num_pacs || alternate->sensor < 0 ||
+		    alternate->sensor >= MAX_PAC193X_CHANNELS) {
+			decision[group] |= RANGE_BLOCK;
+			continue;
+		}
+
+		data = &core->pacs[sense->pac_index].data;
+		current = fabs(data->vsense[sense->sensor] / sense->rsense);
+		/*
+		 * Leave a dead band below the narrow limit. Any rail can request a
+		 * wider range; every rail entering a narrower range must have room.
+		 */
+		if (core->unused_range[i] < core->cur_range[i]) {
+			if (current <= 0.80 * core->unused_range[i])
+				decision[group] |= RANGE_CHANGE;
+			else
+				decision[group] |= RANGE_BLOCK;
+		} else if (core->unused_range[i] > core->cur_range[i] &&
+			   current >= 0.95 * core->cur_range[i]) {
+			decision[group] |= RANGE_CHANGE;
+		}
+	}
+	for (int i = 0; i < core->num_range_pins; i++) {
+		struct sample_range_pin *pin = &core->range_pins[i];
+
+		if (decision[pin->group] == RANGE_CHANGE && sample_toggle_range_pin(core, pin->path))
+			return -1;
+	}
+	return 0;
 }
 
 static int sample_core_read(struct sample_core *core)
@@ -2316,6 +2471,9 @@ static int sample_core_read(struct sample_core *core)
 			return -1;
 		}
 	}
+
+	if (sample_autorange(core))
+		return -1;
 
 	for (int r = 0; r < core->num_active_rails; r++) {
 		int i = core->active_rails[r];
@@ -2386,20 +2544,23 @@ static void sample_core_free(struct sample_core *core)
 
 static int sample_toggle_range(struct sample_core *core, int rail_index)
 {
+	const char *previous = NULL;
+
+	/* An automatic switch in this frame has not been synced yet. */
+	if (core->reset_flag)
+		return 0;
 	for (int p = 0; p < 2; p++) {
 		int gpio_id = core->rails[rail_index].sr_gpio[p];
-		struct gpio_device *gd;
-		unsigned char data;
+		char *path;
 
-		if (gpio_id < 0) {
+		if (gpio_id < 0)
 			continue;
-		}
-		gd = sample_select_path(core, core->board->mappings[gpio_id].path);
-		if (get_gpiod(gd, &data) || set_gpiod(gd, data == 0)) {
+		path = core->board->mappings[gpio_id].path;
+		if (previous && strcmp(previous, path) == 0)
+			continue;
+		if (sample_toggle_range_pin(core, path))
 			return -1;
-		}
-		msleep(2);
-		core->reset_flag = 1; /* A GPIO can control more than one rail. */
+		previous = path;
 	}
 	return 0;
 }
@@ -2838,24 +2999,6 @@ static int monitor(struct options_setting* setting)
 				}
 
 				output_buffer_printf(&frame, "%s\n", g_vt_clear_line);
-
-				if (core.sr_level[k] != -1 && setting->autoranging) // auto switch the range
-				{
-					double min = core.cur_range[k] > core.unused_range[k] ? core.unused_range[k] : core.cur_range[k];
-					double max = core.cur_range[k] < core.unused_range[k] ? core.unused_range[k] : core.cur_range[k];
-					double scale = 1;
-					if (core.range_level[k] == 0x01 || core.range_level[k] == 0x11)
-					{
-						scale = 1000;
-					}
-					if (((core.cnow[k] <= (min * scale)) && ((max * scale) == (core.cur_range[k] * scale))) ||
-					    ((core.cnow[k] >= (min * 0.95 * scale)) && ((min * scale) == (core.cur_range[k] * scale))))
-					{
-						if (sample_toggle_range(&core, k)) {
-							goto err_out;
-						}
-					}
-				}
 			}
 			//then display group
 			int max_group_length = 17;

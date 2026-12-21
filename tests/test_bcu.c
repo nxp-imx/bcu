@@ -37,6 +37,8 @@ static int mock_path_changes, mock_io_us, mock_read_fail;
 static int mock_refreshes, mock_reads, mock_temp_reads, mock_gpio_reads;
 static int mock_temp_fail;
 static int mock_sr_level, mock_srd_level;
+static int mock_gpio_writes, mock_gpio_read_status, mock_gpio_write_status;
+static const uint16_t *mock_vsense;
 static const char *mock_path;
 
 struct mock_sample_bus {
@@ -63,8 +65,12 @@ static int mock_sample_transfer(void *bus, int addr, const unsigned char *tx,
 		}
 		memset(rx, 0, rx_len);
 		for (int i = 0; i < MAX_PAC193X_CHANNELS; i++) {
+			uint16_t sense = mock_vsense ? mock_vsense[i] :
+					 (mock->route + 1 + 2 * device) * 4096 * (i + 1);
+
 			rx[2 * i] = 8 * (i + 1);
-			rx[8 + 2 * i] = (mock->route + 1 + 2 * device) * 16 * (i + 1);
+			rx[8 + 2 * i] = sense >> 8;
+			rx[9 + 2 * i] = sense;
 		}
 		mock_reads++;
 	} else if (tx_len == 1) {
@@ -81,14 +87,19 @@ static int mock_sample_transfer(void *bus, int addr, const unsigned char *tx,
 static int mock_sample_gpio_read(void *gpio_device, unsigned char *value)
 {
 	(void)gpio_device;
-	*value = strcmp(mock_path, "/mock-srd") == 0 ? mock_srd_level : mock_sr_level;
 	mock_gpio_reads++;
+	if (mock_gpio_read_status)
+		return mock_gpio_read_status;
+	*value = strcmp(mock_path, "/mock-srd") == 0 ? mock_srd_level : mock_sr_level;
 	return 0;
 }
 
 static int mock_sample_gpio_write(void *gpio_device, unsigned char value)
 {
 	(void)gpio_device;
+	if (mock_gpio_write_status)
+		return mock_gpio_write_status;
+	mock_gpio_writes++;
 	if (strcmp(mock_path, "/mock-srd") == 0) {
 		mock_srd_level = value != 0;
 	} else {
@@ -1217,6 +1228,102 @@ static void test_sample_capture(void)
 	sample_core_free(&core);
 }
 
+static void mock_range_currents(uint16_t sense[], double first, double second)
+{
+	/* Two bipolar channels per rail, with 10 and 100 mOhm shunts. */
+	sense[0] = lround(first * 10 * 32768 / 100000);
+	sense[1] = lround(first * 100 * 32768 / 100000);
+	sense[2] = lround(second * 10 * 32768 / 100000);
+	sense[3] = lround(second * 100 * 32768 / 100000);
+}
+
+static void test_sample_autorange(void)
+{
+	struct mapping mappings[] = {
+		{"first", power, "/mock-bus0/pac1934{group=1;sensor=1;addr=0x10;rsense1=10;sensor2=2;rsense2=100}", 1},
+		{"second", power, "/mock-bus0/pac1934{group=1;sensor=3;addr=0x10;rsense1=10;sensor2=4;rsense2=100}", 2},
+		{"SR_first", gpio, "/mock-sr", 0},
+		{"SR_second", gpio, "/mock-sr", 0},
+		{"SRD_second", gpio, "/mock-srd", 0},
+		{NULL, 0, NULL, 0},
+	};
+	struct board_info board = {.mappings = mappings};
+	struct options_setting setting = {
+		.autoranging = 1, .nodisplay = 1, .use_hwfilter = 1, .use_bipolar = 1,
+	};
+	struct sample_core core;
+	uint16_t sense[MAX_PAC193X_CHANNELS] = {0};
+	int reads;
+	double count;
+
+	mock_vsense = sense;
+	mock_sr_level = mock_srd_level = 1;
+	mock_gpio_writes = 0;
+	mock_clock += 1000000;
+	assert(sample_core_init(&core, &setting, &board) == 0);
+	assert(core.num_range_pins == 2 && core.sr_level[0] == 1 && core.sr_level[1] == 1);
+	core.range_control = 2; /* Presentation in uA must not affect decisions. */
+	reads = mock_gpio_reads;
+
+	/* A shared rail still in the dead band must block a switch to narrow. */
+	mock_range_currents(sense, -700, 900);
+	assert(sample_core_read(&core) == 0);
+	assert(!core.reset_flag && mock_gpio_writes == 0 && mock_gpio_reads == reads);
+
+	/* Once both fit the narrow range, flip each physical pin only once. */
+	mock_range_currents(sense, -700, 700);
+	sense[1] = 0; /* Distinguish the not-yet-active alternate from this frame. */
+	assert(sample_core_read(&core) == 0);
+	assert(core.reset_flag && mock_gpio_writes == 2 && mock_gpio_reads == reads + 2);
+	assert(!mock_sr_level && !mock_srd_level && core.sr_level[0] == 1 && core.sr_level[1] == 1);
+	assert(fabs(core.cnow_fwrite[0] + 700) < 1);
+	assert(sample_toggle_range(&core, 0) == 0 && mock_gpio_writes == 2);
+
+	/* Stay narrow in the dead band, and pick up the new range next frame. */
+	mock_range_currents(sense, -900, 900);
+	assert(sample_core_read(&core) == 0 && !core.reset_flag);
+	assert(core.sr_level[0] == 0 && core.sr_level[1] == 0 && mock_gpio_writes == 2);
+	reads = mock_gpio_reads;
+	assert(sample_core_read(&core) == 0 && mock_gpio_reads == reads);
+
+	/* Negative current approaching the narrow limit also widens the group. */
+	mock_range_currents(sense, -980, 100);
+	assert(sample_core_read(&core) == 0 && core.reset_flag);
+	assert(mock_gpio_writes == 4 && mock_sr_level && mock_srd_level && core.sr_level[0] == 0);
+	mock_range_currents(sense, -900, 900);
+	assert(sample_core_read(&core) == 0 && !core.reset_flag);
+	assert(core.sr_level[0] == 1 && core.sr_level[1] == 1 && mock_gpio_writes == 4);
+
+	/* An unusable alternate on any member must block the shared switch. */
+	core.rails[1].sense[1].rsense = 0;
+	mock_range_currents(sense, -700, 700);
+	assert(sample_core_read(&core) == 0 && !core.reset_flag && mock_gpio_writes == 4);
+	core.rails[1].sense[1].rsense = 100;
+	count = core.stats[0].data_size;
+	mock_gpio_read_status = -1;
+	assert(sample_core_read(&core) < 0 && core.stats[0].data_size == count && mock_gpio_writes == 4);
+	mock_gpio_read_status = 0;
+	mock_gpio_write_status = -1;
+	assert(sample_core_read(&core) < 0 && core.stats[0].data_size == count && mock_gpio_writes == 4);
+	mock_gpio_write_status = 0;
+	sample_core_free(&core);
+
+	/* Do not switch a shared GPIO based only on the visible rail. */
+	mappings[1].initinfo = 0;
+	mock_clock += 1000000;
+	assert(sample_core_init(&core, &setting, &board) == 0);
+	assert(sample_core_read(&core) == 0 && !core.reset_flag && mock_gpio_writes == 4);
+	sample_core_free(&core);
+
+	setting.rangefixed = 1;
+	mock_clock += 1000000;
+	assert(sample_core_init(&core, &setting, &board) == 0);
+	assert(!core.num_range_pins && mock_gpio_writes == 5); /* The fixed GPIO setup. */
+	assert(sample_core_read(&core) == 0 && !core.reset_flag && mock_gpio_writes == 5);
+	sample_core_free(&core);
+	mock_vsense = NULL;
+}
+
 void test_i2c_transactions(void);
 void test_port_open(void);
 
@@ -1249,6 +1356,7 @@ int main(void)
 	test_sample_alternate_group_validation();
 	test_sample_csv();
 	test_sample_capture();
+	test_sample_autorange();
 	test_i2c_transactions();
 	test_port_open();
 	puts("All regression tests passed.");
