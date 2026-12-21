@@ -1104,7 +1104,7 @@ static void test_monitor_layout(void)
 		{"hidden", power, "", 3},
 		{0},
 	};
-	struct board_info board = {.mappings = mappings};
+	struct board_info board = {.name = "val_board_11", .mappings = mappings};
 	struct options_setting setting = {.temperature = 1};
 	struct sample_core core = {
 		.setting = &setting, .board = &board, .dump_rails = {0, 1, 2}, .num_dump_rails = 3,
@@ -1174,9 +1174,15 @@ static void test_monitor_layout(void)
 	frame.len = 0;
 	monitor_render_status(&frame, &core, 80, 10010, 800, 100, 6);
 	strip_monitor_vt(frame.data);
-	assert(strstr(frame.data, "SoC Temp: 24.500"));
+	assert(strstr(frame.data, "Board: val_board_11\nSoC Temp: 24.500"));
 	assert(strstr(frame.data, "Avg:10.010s      MinMax:800ms"));
 	assert(strstr(frame.data, "\n                Display freq: 10.00Hz      Total sampling times: 6\n"));
+
+	setting.temperature = 0;
+	frame.len = 0;
+	monitor_render_status(&frame, &core, 80, 10010, 800, 100, 6);
+	strip_monitor_vt(frame.data);
+	assert(strstr(frame.data, "Board: val_board_11\nCapture time:"));
 	output_buffer_free(&frame);
 }
 

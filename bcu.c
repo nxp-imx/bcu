@@ -3054,12 +3054,14 @@ static void monitor_render_status(struct output_buffer *frame, const struct samp
 				  unsigned long avg_elapsed, unsigned long minmax_elapsed,
 				  unsigned long interval, unsigned long times)
 {
+	static const char board_label[] = "Board: ";
 	char rate[128];
 	size_t start;
 
 	snprintf(rate, sizeof(rate), "Display freq: %.2fHz      Total sampling times: %lu",
 		 interval ? 1000.0 / interval : 0.0, times);
-	output_buffer_printf(frame, "%s%s\n", g_vt_default, g_vt_clear_line);
+	output_buffer_printf(frame, "%s%s%.*s%s\n", g_vt_default, board_label,
+			     width - (int)sizeof(board_label), core->board->name, g_vt_clear_line);
 	start = frame->len;
 	if (core->setting->temperature) {
 		output_buffer_printf(frame, "SoC Temp: %.3f °C   ", core->degrees);
