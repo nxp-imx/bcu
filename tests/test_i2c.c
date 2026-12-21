@@ -9,6 +9,8 @@
 #define ft_open_channel test_ft_open_channel
 #define ft_open_channel_by_id test_ft_open_channel_by_id
 #define ft_close test_ft_close
+#define ft_set_bitmode test_ft_set_bitmode
+#define ft_read_pins test_ft_read_pins
 #include "../chip.c"
 #undef ft_write
 #undef ft_read
@@ -17,6 +19,8 @@
 #undef ft_open_channel
 #undef ft_open_channel_by_id
 #undef ft_close
+#undef ft_set_bitmode
+#undef ft_read_pins
 
 enum { PAC_ADDR = 0x10, PIN_DIRECTIONS = 0xa0, PIN_VALUES = 0x80, RETRIED = -1 };
 static const unsigned char sample[] = {
@@ -25,6 +29,28 @@ static const unsigned char sample[] = {
 };
 static struct ftdi_info mock_ftdi;
 static int opens, closes, fail_open;
+static struct {
+	int enabled, bitmode_status, pins_status, short_write, writes, reads;
+	unsigned char last_write;
+} control;
+
+int test_ft_set_bitmode(struct ftdi_info *fi, int mask, int mode)
+{
+	assert(fi == &mock_ftdi && control.enabled);
+	assert((mask == 0xff && mode == BM_BITBANG) ||
+	       (mask == 0 && (mode == BM_RESET || mode == BM_MPSSE)));
+	return control.bitmode_status;
+}
+
+int test_ft_read_pins(struct ftdi_info *fi, unsigned char *pins)
+{
+	assert(fi == &mock_ftdi && control.enabled);
+	control.reads++;
+	if (control.pins_status)
+		return control.pins_status;
+	*pins = 0xa0;
+	return 0;
+}
 
 int test_ft_init(struct ftdi_info *fi)
 {
@@ -96,6 +122,11 @@ static struct {
 int test_i2c_ft_write(struct ftdi_info *ftdi, unsigned char *data, int size)
 {
 	assert(ftdi == &mock_ftdi && size > 0 && size <= (int)sizeof(mock.commands));
+	if (control.enabled) {
+		control.writes++;
+		control.last_write = data[0];
+		return size - control.short_write;
+	}
 	mock.writes++;
 	mock.command_len = size;
 	memcpy(mock.commands, data, size);
@@ -125,6 +156,31 @@ int test_i2c_ft_clear_buffer(struct ftdi_info *ftdi)
 	mock.purges++;
 	mock.reply_len = mock.consumed;
 	return 0;
+}
+
+static void test_pin_and_init_errors(void)
+{
+	struct ft4232h_gpio gpio = {.ftdi_info = &mock_ftdi};
+	struct ft4232h bus = {.ftdi_info = &mock_ftdi};
+	unsigned char data = 0xff;
+
+	gpio.gpio_device.pin_bitmask = 0x05;
+	control.enabled = 1;
+	control.bitmode_status = 4; /* D2XX errors are positive. */
+	assert(ft4232h_gpio_write(&gpio, 0xff) < 0 && !control.reads && !control.writes);
+	assert(ft4232h_i2c_init(&bus) < 0 && !control.writes);
+	control.bitmode_status = 0;
+	control.pins_status = -1;
+	assert(ft4232h_gpio_write(&gpio, 0xff) < 0 && !control.writes);
+	assert(ft4232h_gpio_read(&gpio, &data) < 0 && data == 0xff);
+	control.pins_status = 0;
+	control.short_write = 1;
+	assert(ft4232h_gpio_write(&gpio, 0xff) < 0 && control.writes == 1);
+	assert(ft4232h_i2c_init(&bus) < 0 && control.writes == 2);
+	control.short_write = 0;
+	assert(ft4232h_gpio_write(&gpio, 0xff) == 0 && control.last_write == 0xa5);
+	assert(ft4232h_gpio_read(&gpio, &data) == 0 && data == 0);
+	control.enabled = 0;
 }
 
 static void prepare_io(int acks, int has_data)
@@ -266,6 +322,7 @@ void test_i2c_transactions(void)
 	struct pac193x_reg_data data = {.vbus = {-1, -2, -3, -4}, .vsense = {-1, -2, -3, -4}};
 
 	test_channel_ownership();
+	test_pin_and_init_errors();
 	assert(pac != NULL);
 
 	for (int nack = -1; nack < 2; nack++) {

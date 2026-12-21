@@ -222,7 +222,6 @@ struct ft4232h_gpio {
 };
 int ft4232h_gpio_read(void* ft4232h, unsigned char* bit_value_buffer);
 int ft4232h_gpio_write(void* ft4232h, unsigned char bit_value);
-int ft4232h_gpio_toggle(void* ft4232h);
 void* ft4232h_gpio_create(char* chip_specification, void* parent);
 int ft4232h_gpio_free(void* ft4232h);
 ///////////////////////////////////////////////////////////////////////

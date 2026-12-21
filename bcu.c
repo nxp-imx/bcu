@@ -653,8 +653,12 @@ static void set_gpio(struct options_setting* setting)
 		status = gpio->gpio_write(gpio, 0xFF);
 	else if (setting->output_state == 0)
 		status = gpio->gpio_write(gpio, 0x00);
-	else if (setting->output_state == 2)
-		status = gpio->gpio_toggle(gpio);
+	else if (setting->output_state == 2) {
+		if (gpio->gpio_toggle)
+			status = gpio->gpio_toggle(gpio);
+		else
+			fprintf(stderr, "This GPIO does not support toggle.\n");
+	}
 
 	if (status)
 		printf("set gpio failed, error = 0x%x\n", status);

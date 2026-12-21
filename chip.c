@@ -719,7 +719,8 @@ int ft4232h_i2c_read(void* ft4232h, unsigned char* data_buffer, int is_nack, int
 #ifdef _WIN32
 	if (type == I2C_TYPE_GPIO)
 #endif
-		ft_clear_buffer(ft->ftdi_info);
+		if (ft_clear_buffer(ft->ftdi_info))
+			return -1;
 
 	buffer[i++] = MPSSE_CMD_SET_DATA_BITS_LOWBYTE;
 	buffer[i++] = VALUE_SCLLOW_SDALOW | ft->val_bitmask;
@@ -745,13 +746,13 @@ int ft4232h_i2c_read(void* ft4232h, unsigned char* data_buffer, int is_nack, int
 	if (ftStatus != i || mpsse_read_exact(ft->ftdi_info, in_buffer, 1)) {
 		return -1;
 	}
-	*data_buffer = in_buffer[0];
-
 #ifdef _WIN32
 	if (type == I2C_TYPE_GPIO)
 #endif
-		ft_clear_buffer(ft->ftdi_info);
+		if (ft_clear_buffer(ft->ftdi_info))
+			return -1;
 
+	*data_buffer = in_buffer[0];
 	return 0;
 
 }
@@ -910,7 +911,8 @@ int ft4232h_i2c_write(void *ft4232h, unsigned char data, int type)
 #ifdef _WIN32
 	if (type == I2C_TYPE_GPIO)
 #endif
-		ft_clear_buffer(ft->ftdi_info);
+		if (ft_clear_buffer(ft->ftdi_info))
+			return -1;
 	return 0;
 }
 
@@ -935,7 +937,7 @@ int ft4232h_i2c_stop(void *ft4232h)
 int ft4232h_i2c_init(struct ft4232h* ft)
 {
 	unsigned char buffer[MAX_FTDI_BUFFER_SIZE];
-	int i = 0, ftStatus = 0;
+	int i = 0;
 	static const struct freq_map freq_table[] = {
 		{100, CLOCK_DIVISOR_100K},
 		{200, CLOCK_DIVISOR_200K},
@@ -946,15 +948,15 @@ int ft4232h_i2c_init(struct ft4232h* ft)
 	int frequency_khz = 400; // default frequency
 	unsigned char frequency_divisor = CLOCK_DIVISOR_400K;
 
-	ft_set_bitmode(ft->ftdi_info, 0, 0); //resetting the controller
-	ft_set_bitmode(ft->ftdi_info, 0, BM_MPSSE);//set as MPSSE
+	if (ft_set_bitmode(ft->ftdi_info, 0, BM_RESET) ||
+	    ft_set_bitmode(ft->ftdi_info, 0, BM_MPSSE))
+		return -1;
 
 	buffer[i++] = MPSSE_CMD_DISABLE_CLOCK_DIVIDE_BY_5; //Ensure disable clock divide by 5 for 60Mhz master clock
 	buffer[i++] = MPSSE_CMD_DISABLE_ADAPTIVE_CLOCKING; //Ensure turn off adaptive clocking
 	buffer[i++] = MPSSE_CMD_ENABLE_3PHASE_CLOCKING; //PAC 1934 need it. Enable 3 phase data clock, used by I2C to allow data on one clock edges
-	ftStatus = ft_write(ft->ftdi_info, buffer, i);
-	if (ftStatus < 0)
-		return ftStatus;
+	if (ft_write(ft->ftdi_info, buffer, i) != i)
+		return -1;
 
 	i = 0; //Clear output buffer
 	buffer[i++] = MPSSE_CMD_SET_DATA_BITS_LOWBYTE; //Command to set directions of lower 8 pins and force value on bits set as output
@@ -976,16 +978,14 @@ int ft4232h_i2c_init(struct ft4232h* ft)
 	buffer[i++] = (unsigned char)(frequency_divisor & '\xFF'); //Set 0xValueL of clock divisor
 	buffer[i++] = (unsigned char)((frequency_divisor >> 8) & '\xFF'); //Set 0xValueH of clock divisor
 
-	ftStatus = ft_write(ft->ftdi_info, buffer, i);
-	if (ftStatus < 0)
-		return ftStatus;
+	if (ft_write(ft->ftdi_info, buffer, i) != i)
+		return -1;
 	i = 0; //Clear output buffer
 	msleep(20); //Delay for a while
 	//Turn off loop back in case
 	buffer[i++] = MPSEE_CMD_DISABLE_LOOPBACK; //Command to turn off loop back of TDI/TDO connection
-	ftStatus = ft_write(ft->ftdi_info, buffer, i);
-	if (ftStatus < 0)
-		return ftStatus;
+	if (ft_write(ft->ftdi_info, buffer, i) != i)
+		return -1;
 	msleep(30); //Delay for a while
 
 	//printf("I2C initialization finished!\n");
@@ -1011,19 +1011,24 @@ int ft4232h_i2c_free(void* ft4232h)
 
 void* ft4232h_gpio_create(char* chip_specification, void* parent)
 {
+	int mask = extract_parameter_value(chip_specification, "pin_bitmask");
+	struct ft4232h_gpio* ft;
 
-	struct ft4232h_gpio* ft = malloc(sizeof(struct ft4232h_gpio));
+	if (mask < 1 || mask > 0xff)
+		return NULL;
+	ft = calloc(1, sizeof(*ft));
 	if (ft == NULL)
 	{
 		printf("malloc failed\n");
 		return NULL;
 	}
 	ft->gpio_device.device.parent = parent;
-	ft->gpio_device.gpio_read=ft4232h_gpio_read;
+	ft->gpio_device.gpio_read = ft4232h_gpio_read;
+	ft->gpio_device.gpio_get_output = ft4232h_gpio_read;
 	ft->gpio_device.gpio_write = ft4232h_gpio_write;
-	//ft->gpio_device.gpio_toggle=ft4232h_gpio_toggle;
 	ft->gpio_device.device.free = ft4232h_gpio_free;
-	ft->gpio_device.pin_bitmask = extract_parameter_value(chip_specification, "pin_bitmask");
+	ft->gpio_device.pin_bitmask = mask;
+	ft->gpio_device.active_level = extract_parameter_value(chip_specification, "active_level");
 	ft->channel = extract_parameter_value(chip_specification, "channel");
 
 	ft->ftdi_info = ft4232h_open(ft->channel);
@@ -1048,22 +1053,18 @@ void* ft4232h_gpio_create(char* chip_specification, void* parent)
 int ft4232h_gpio_write(void* ft4232h, unsigned char bit_value)
 {
 	struct ft4232h_gpio* ft = ft4232h;
-	int mask = 0xFF;
-	if (ft_set_bitmode(ft->ftdi_info, mask, BM_BITBANG) < 0)
-		printf("failed to set bitmode\n");
+	unsigned char current_output, data;
+	unsigned char mask = ft->gpio_device.pin_bitmask;
 
-	unsigned char current_output;
-	ft_read_pins(ft->ftdi_info, &current_output);
-	//printf("previous output: %x\n", current_output);
-
-	unsigned char data;
-	data = (current_output & (~ft->gpio_device.pin_bitmask)) | (bit_value & ft->gpio_device.pin_bitmask);
-
-	if (ft_write(ft->ftdi_info, &data, 1) < 0)
-	{
-		printf("failed to write\n");
+	if (ft_set_bitmode(ft->ftdi_info, 0xff, BM_BITBANG))
 		return -1;
-	}
+	ft->ftdi_info->mode = BM_BITBANG;
+	if (ft_read_pins(ft->ftdi_info, &current_output))
+		return -1;
+
+	data = (current_output & ~mask) | (bit_value & mask);
+	if (ft_write(ft->ftdi_info, &data, 1) != 1)
+		return -1;
 
 	return 0;
 }
@@ -1074,17 +1075,11 @@ int ft4232h_gpio_read(void* ft4232h, unsigned char* bit_value_buffer)
 	struct ft4232h_gpio* ft = ft4232h;
 	unsigned char current_output;
 
-	ft_read_pins(ft->ftdi_info, &current_output);
+	if (ft_read_pins(ft->ftdi_info, &current_output))
+		return -1;
 
 	bit_value_buffer[0] = current_output & ft->gpio_device.pin_bitmask;
 
-	return 0;
-}
-
-int ft4232h_gpio_toggle(void* ft4232h)
-{
-	(void)ft4232h;
-	printf("toggle is not yet implemented!\n");
 	return 0;
 }
 

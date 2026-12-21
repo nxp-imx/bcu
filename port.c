@@ -170,21 +170,16 @@ int ft_read(struct ftdi_info* ftdi, unsigned char* buffer, int size)
 
 int ft_clear_buffer(struct ftdi_info* ftdi)
 {
+	int status;
+
 #ifdef _WIN32
-	if (ftdi->FT_purge(ftdi->ftdi, PURGE_RX | PURGE_TX))
-	{
-		printf("clear buffer failed!\n");
-	}
-	return 0;
+	status = ftdi->FT_purge(ftdi->ftdi, PURGE_RX | PURGE_TX);
 #else
-	int ret = 0;
-	ret = ftdi_tcioflush(ftdi->ftdi);
-	if (ret != 0)
-	{
-		printf("clear buffer failed!\n");
-	}
-	return 0;
+	status = ftdi_tcioflush(ftdi->ftdi);
 #endif
+	if (status)
+		fprintf(stderr, "Could not clear the FTDI buffers: %d\n", status);
+	return status;
 }
 
 void us_sleep(int duration)
