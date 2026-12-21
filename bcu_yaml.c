@@ -66,9 +66,23 @@ int get_yaml_file_path(char *path, size_t size)
 	return 0;
 }
 
+static int has_sense_range(const struct board_info *board, const char *name)
+{
+	static const char prefix[] = "SR_";
+	size_t prefix_len = sizeof(prefix) - 1;
+
+	for (const struct mapping *mapping = board->mappings; mapping->name; mapping++) {
+		if (strncmp(mapping->name, prefix, prefix_len) == 0 &&
+		    strcmp(mapping->name + prefix_len, name) == 0)
+			return 1;
+	}
+	return 0;
+}
+
 void writeConf(void)
 {
 	char yamfile[MAX_PATH_LENGTH];
+	char chip_specification[MAX_PATH_LENGTH];
 
 	if (get_yaml_file_path(yamfile, sizeof(yamfile)))
 		return;
@@ -81,90 +95,44 @@ void writeConf(void)
 		return;
 	}
 
-	char text[512];
-	char chip_specification[MAX_PATH_LENGTH];
-	int i = 0, j;
-
-	sprintf(text, "config_version: %s                              \n", GIT_VERSION);
-	fputs(text, fp);
+	fprintf(fp, "config_version: %s                              \n", GIT_VERSION);
 	fputs("# show_id sets the display order. Nonzero IDs (1-255) must be unique; gaps are allowed.\n"
 	      "# If show_id: 0, this rail will not be displayed or dumped.\n", fp);
 	fputs("#\n# Please DO NOT delete any line of a power rail!\n# If you don't want to show it, please just set its \"show_id\" as 0.\n", fp);
 	fputs("#\n# Unit of rsense1 and rsense2 is Milliohm.\n", fp);
-	sprintf(text, "#\n# Can add, modify or delete groups for each platform with power measurement.\n# Up to %d groups can be added to each platform.\n", MAX_NUMBER_OF_GROUP);
-	fputs(text, fp);
+	fprintf(fp, "#\n# Can add, modify or delete groups for each platform with power measurement.\n"
+		"# Up to %d groups can be added to each platform.\n", MAX_NUMBER_OF_GROUP);
 	fputs("# Please follow the existing examples to add groups.\n", fp);
 
-	for(j = 0; j < get_board_numer(); j++)
-	{
-		struct board_info* board=get_board_by_id(j);
+	for (int j = 0; j < get_board_numer(); j++) {
+		const struct board_info *board = get_board_by_id(j);
 
-		sprintf(text, "\n\nboardname: %s\n", board->name);
-		fputs(text, fp);
-		sprintf(text, "mappings:\n");
-		fputs(text, fp);
-		i = 0;
-		while (board->mappings[i].name != NULL)
-		{
-			if(board->mappings[i].type == power)
-			{
-				sprintf(text, "    - %-20s: ", board->mappings[i].name);
-				fputs(text, fp);
+		fprintf(fp, "\n\nboardname: %s\nmappings:\n", board->name);
+		for (int i = 0; board->mappings[i].name; i++) {
+			const struct mapping *mapping = &board->mappings[i];
+			int rs1, rs2;
 
-				int rs1, rs2;
-				char sr_name[100], sr_path[MAX_PATH_LENGTH];
+			if (mapping->type != power)
+				continue;
 
-				get_chip_specification_by_chipname(board->mappings[i].path,
-								   chip_specification,
-								   sizeof(chip_specification),
-								   "pac1934");
-				rs1 = extract_parameter_value(chip_specification, "rsense1");
-				rs2 = extract_parameter_value(chip_specification, "rsense2");
+			get_chip_specification_by_chipname(mapping->path, chip_specification,
+							   sizeof(chip_specification), "pac1934");
+			rs1 = extract_parameter_value(chip_specification, "rsense1");
+			rs2 = extract_parameter_value(chip_specification, "rsense2");
 
-				sprintf(text, "{ ");
-				fputs(text, fp);
-
-				sprintf(text, "rsense1: %-8d, ", rs1);
-				fputs(text, fp);
-				sprintf(text, "rsense2: %-8d, ", rs2);
-				fputs(text, fp);
-
-				sprintf(text, "show_id: %-3d ", i + 1);
-				fputs(text, fp);
-
-				strcpy(sr_name, "SR_");
-				strcat(sr_name, board->mappings[i].name);
-				if (get_path(sr_path, sr_name, board) != -1)
-				{
-					sprintf(text, "} #Range: rsense1=>%.1fmA, rsense2=>%.1fmA\n", 100000.0 / rs1, 100000.0 / rs2);
-					fputs(text, fp);
-				}
-				else
-				{
-					// sprintf(text, "} #Range: don't have extra RS\n");
-					// fputs(text, fp);
-					sprintf(text, "}\n");
-					fputs(text, fp);
-				}
-			}
-			i++;
+			fprintf(fp, "    - %-20s: { rsense1: %-8d, rsense2: %-8d, show_id: %-3d ",
+				mapping->name, rs1, rs2, i + 1);
+			if (has_sense_range(board, mapping->name))
+				fprintf(fp, "} #Range: rsense1=>%.1fmA, rsense2=>%.1fmA\n",
+					100000.0 / rs1, 100000.0 / rs2);
+			else
+				fputs("}\n", fp);
 		}
 
-		sprintf(text, "groups: #Please do NOT delete this line.\n");
-		fputs(text, fp);
-		if (board->power_groups != NULL)
-		{
-			i = 0;
-			while (board->power_groups[i].group_name != NULL)
-			{
-				sprintf(text, "    - %-20s: ", board->power_groups[i].group_name);
-				fputs(text, fp);
-
-				fprintf(fp, "\"%s\"\n", board->power_groups[i].group_string);
-
-				i++;
-			}
-		}
+		fputs("groups: #Please do NOT delete this line.\n", fp);
+		for (const struct board_power_group *group = board->power_groups;
+		     group && group->group_name; group++)
+			fprintf(fp, "    - %-20s: \"%s\"\n", group->group_name, group->group_string);
 	}
 
 	fclose(fp);
