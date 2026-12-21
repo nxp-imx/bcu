@@ -548,6 +548,7 @@ static void test_timing_options(void)
 	char *argv[] = {"bcu", "monitor", NULL, NULL};
 	char *const invalid[] = {
 		"-hold=", "-hold=-1", "-hold=2147483648", "-hold=10ms", "-delay=500.5", "-delay=-1",
+		"-hold=+", "-hold=++1", "-delay=+ 1", "-delay=+2147483648",
 		"-hz=", "-hz=0", "-hz=-1", "-hz=nan", "-hz=inf", "-hz=1e-100", "-hz=10 Hz",
 	};
 
@@ -562,6 +563,10 @@ static void test_timing_options(void)
 	assert(parse_options(argv[1], 3, argv, &setting) == 0 && setting.hold == 2500000);
 	argv[2] = "-delay=500";
 	assert(parse_options(argv[1], 3, argv, &setting) == 0 && setting.delay == 500);
+	argv[2] = "-hold=+50";
+	assert(parse_options(argv[1], 3, argv, &setting) == 0 && setting.hold == 50);
+	argv[2] = "-delay=+0";
+	assert(parse_options(argv[1], 3, argv, &setting) == 0 && setting.delay == 0);
 	argv[2] = "-hz=12.5";
 	assert(parse_options(argv[1], 3, argv, &setting) == 0 && setting.refreshms == 80);
 }

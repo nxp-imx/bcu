@@ -443,6 +443,8 @@ static int parse_delay_ms(const char *text, int *delay)
 
 	while (isspace((unsigned char)*text))
 		text++;
+	if (*text == '+')
+		text++;
 	if (!isdigit((unsigned char)*text))
 		return -1;
 	errno = 0;
