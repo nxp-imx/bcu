@@ -280,6 +280,25 @@ static int ftdi_location_id(libusb_device *device, char *id, size_t size)
 	}
 	return 0;
 }
+
+#ifdef __linux__
+static void ftdi_enable_auto_reattach(struct ftdi_context *ftdi)
+{
+#ifdef SIO_TCIFLUSH
+	ftdi->module_detach_mode = AUTO_DETACH_REATACH_SIO_MODULE;
+#else
+	struct ftdi_version_info version = ftdi_get_library_version();
+
+	/*
+	 * Value 2 was added in libftdi 1.5. Keep it when a build with older
+	 * headers runs against the newer libftdi1 shared library.
+	 */
+	if (version.major == 1 && version.minor >= 5) {
+		ftdi->module_detach_mode = (enum ftdi_module_detach_mode)2;
+	}
+#endif
+}
+#endif
 #endif
 
 int ft_list_devices(char ids[][MAX_LOCATION_ID_LENGTH], int *board_num, int mode)
@@ -425,7 +444,7 @@ int ft_open_channel_by_id(struct ftdi_info *fi, int channel, const char *id)
 		if (id && strcmp(id, location))
 			continue;
 #ifdef __linux__
-		ftdi->module_detach_mode = AUTO_DETACH_REATACH_SIO_MODULE;
+		ftdi_enable_auto_reattach(ftdi);
 #endif
 		if (ftdi_set_interface(ftdi, channel) || ftdi_usb_open_dev(ftdi, dev->dev)) {
 			fprintf(stderr, "FTDI %s: %s\n", location, ftdi_get_error_string(ftdi));
