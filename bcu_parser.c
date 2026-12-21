@@ -317,42 +317,21 @@ void* build_device_linkedlist_forward(void** head, char* path)
 
 void set_options_default(struct options_setting* setting)
 {
-	strcpy(setting->board, "");
-	setting->restore = 0;
-	setting->keep_settings = 0;
-	setting->init = 0;
-	setting->auto_find_board = 0;
-	setting->path[0] = '\0';
-	setting->location_id = -1;
-	setting->output_state = -1;
-	setting->delay = 0;
-	setting->hold = 0;
-	setting->boot_mode_hex = -1;
+	struct options_setting defaults = {
+		.location_id = -1,
+		.output_state = -1,
+		.boot_mode_hex = -1,
+		.eeprom_cfg_addr = -1,
+		.use_bipolar = 1,
+		.use_no_skip = 1,
+		.ptc_temp = -100,
+		.ptc_onoff = -1,
+		.ptc_sensor = -1,
+	};
+
 	for (unsigned int i = 0; i < MAX_BOOT_CONFIG_BYTE; i++)
-	{
-		setting->boot_config_hex[i] = -1;
-	}
-	setting->boot_config_hex_size = 0;
-	setting->eeprom_cfg_addr = -1;
-	setting->gpio_name[0] = '\0';
-	setting->temperature = 0;
-	setting->dump = 0;
-	setting->force = 0;
-	setting->pmt = 0;
-	setting->nodisplay = 0;
-	setting->dumpname = NULL;
-	setting->refreshms = 0;
-	setting->use_rms = 0;
-	setting->rangefixed = 0;
-	setting->use_hwfilter = 0;
-	setting->use_bipolar = 1;
-	setting->use_no_skip = 1;	
-	setting->dump_statistics = 0;
-	setting->eeprom_function = 0;
-	setting->ptc_temp = -100;
-	setting->ptc_onoff = -1;
-	setting->ptc_sensor = -1;
-	setting->autoranging = 0;
+		defaults.boot_config_hex[i] = -1;
+	*setting = defaults;
 }
 
 

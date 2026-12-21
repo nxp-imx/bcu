@@ -303,6 +303,27 @@ static int parse_test_option(const char *prefix, size_t length, int board_id)
 	return parse_options(argv[1], 3, argv, &setting);
 }
 
+static void test_options_defaults(void)
+{
+	struct options_setting setting = {
+		.active_low = 1,
+		.eeprom_usr_sn = 123,
+		.eeprom_ftdi_sn = "123456",
+		.eeprom_board_rev = "A1",
+		.eeprom_soc_rev = "B2",
+		.no_release_pins = 1,
+	};
+
+	set_options_default(&setting);
+	assert(!setting.active_low && !setting.no_release_pins);
+	assert(!setting.eeprom_usr_sn && !setting.eeprom_ftdi_sn);
+	assert(!setting.eeprom_board_rev[0] && !setting.eeprom_soc_rev[0]);
+	assert(setting.boot_mode_hex == -1 && setting.eeprom_cfg_addr == -1);
+	assert(setting.use_bipolar && setting.use_no_skip && !setting.dumpname);
+	for (int i = 0; i < MAX_BOOT_CONFIG_BYTE; i++)
+		assert(setting.boot_config_hex[i] == -1);
+}
+
 static void test_option_string_bounds(void)
 {
 	assert(parse_test_option("-board=", 99, 1) >= 0);
@@ -2014,6 +2035,7 @@ int main(void)
 	test_invalid_command(3, uuu);
 	test_board_lookup();
 	test_mapping_path_replacement();
+	test_options_defaults();
 	test_option_string_bounds();
 	test_optional_board_eeprom();
 	test_board_identity_validation();

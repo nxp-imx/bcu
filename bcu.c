@@ -4494,7 +4494,6 @@ int main(int argc, char** argv)
 #endif
 
 	struct options_setting setting;
-	memset(&setting, 0, sizeof(struct options_setting));//initialized to zero
 	set_options_default(&setting);
 
 	int selection = parse_board_id_options(argc, argv, &setting);
