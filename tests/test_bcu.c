@@ -1180,6 +1180,26 @@ static void test_monitor_layout(void)
 	output_buffer_free(&frame);
 }
 
+static void test_exit_pin_name_bounds(void)
+{
+	struct board_info *board = get_board("s32n79rdb");
+	struct options_setting options = {.board = "s32n79rdb"};
+	char name[MAX_MAPPING_NAME_LENGTH + 1];
+	struct gpio_state_on_exit pins[] = {{name, 0}, {0}};
+	struct gpio_state_on_exit *saved;
+	int calls = mock_build_calls;
+
+	assert(board && board->gpio_on_exit);
+	saved = board->gpio_on_exit;
+	memset(name, 'x', sizeof(name) - 1);
+	name[sizeof(name) - 1] = '\0';
+	board->gpio_on_exit = pins;
+	assert(release_pins_before_exit(&options) < 0 && mock_build_calls == calls);
+	options.no_release_pins = 1;
+	assert(release_pins_before_exit(&options) == 0 && mock_build_calls == calls);
+	board->gpio_on_exit = saved;
+}
+
 static void test_group_member_mapping_index(void)
 {
 	struct mapping mappings[] = {
@@ -2100,6 +2120,7 @@ int main(void)
 	test_onoff_without_remote_enable();
 	test_monitor_without_board_controls();
 	test_monitor_layout();
+	test_exit_pin_name_bounds();
 	test_group_member_mapping_index();
 	test_version_compare();
 	test_board_table();

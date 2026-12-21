@@ -4178,9 +4178,16 @@ static int release_pins_before_exit(struct options_setting *setting)
 	release.delay = 0;
 	release.hold = 0;
 	printf("\nReleasing pins before exit:\n");
-	for (int i = 0; board->gpio_on_exit[i].name; i++) {
-		strcpy(release.gpio_name, board->gpio_on_exit[i].name);
-		release.output_state = board->gpio_on_exit[i].value;
+	for (const struct gpio_state_on_exit *pin = board->gpio_on_exit; pin->name; pin++) {
+		size_t length = strlen(pin->name);
+
+		if (!length || length >= sizeof(release.gpio_name)) {
+			fprintf(stderr, "Invalid name in exit GPIO list\n");
+			status = -1;
+			continue;
+		}
+		memcpy(release.gpio_name, pin->name, length + 1);
+		release.output_state = pin->value;
 		if (set_gpio(&release))
 			status = -1;
 	}

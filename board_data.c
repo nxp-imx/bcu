@@ -685,7 +685,8 @@ static int build_gpio_on_exit(struct yaml_node *root)
 			const char *value_text = node_scalar(node_child(item, "value"));
 			long value;
 
-			if (name == NULL || parse_signed(value_text, &value) < 0)
+			if (!name || !*name || strlen(name) >= MAX_MAPPING_NAME_LENGTH ||
+			    parse_signed(value_text, &value) < 0)
 				return -1;
 			states[j].name = xstrdup(name);
 			states[j].value = (int)value;
