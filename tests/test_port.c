@@ -8,6 +8,8 @@
 #define ftdi_set_interface mock_ftdi_set_interface
 #define ftdi_usb_open_dev mock_ftdi_usb_open_dev
 #define ftdi_usb_close mock_ftdi_usb_close
+#define ftdi_tcioflush mock_ftdi_tcioflush
+#define ftdi_usb_purge_buffers mock_ftdi_usb_purge_buffers
 #define ftdi_get_error_string mock_ftdi_get_error_string
 #define ftdi_eeprom_initdefaults mock_ftdi_eeprom_initdefaults
 #define ftdi_set_eeprom_value mock_ftdi_set_eeprom_value
@@ -29,6 +31,7 @@ static struct ftdi_context mock_context;
 static struct ftdi_device_list devices[2];
 static char usb_devices[2];
 static int live, count, interface_error, open_error, opened;
+static int flush_status;
 
 struct ftdi_context *mock_ftdi_new(void)
 {
@@ -77,6 +80,16 @@ int mock_ftdi_usb_close(struct ftdi_context *ftdi)
 {
 	assert(ftdi == &mock_context && live);
 	return 0;
+}
+
+#if defined(SIO_TCIFLUSH)
+int mock_ftdi_tcioflush(struct ftdi_context *ftdi)
+#else
+int mock_ftdi_usb_purge_buffers(struct ftdi_context *ftdi)
+#endif
+{
+	assert(ftdi == &mock_context && live);
+	return flush_status;
 }
 
 const char *mock_ftdi_get_error_string(struct ftdi_context *ftdi)
@@ -375,6 +388,10 @@ void test_port_open(void)
 	open_error = 0;
 	assert(ft_open_channel_by_id(&fi, 2, ids[1]) == 0 && fi.isinit && live);
 	assert(strcmp(fi.location_id, ids[1]) == 0);
+	assert(ft_clear_buffer(&fi) == 0);
+	flush_status = -7;
+	assert(ft_clear_buffer(&fi) == -7);
+	flush_status = 0;
 	assert(ft_close(&fi) == 0 && !fi.isinit && !fi.ftdi && !live);
 	assert(fi.location_id[0] == '\0');
 	assert(ft_close(&fi) == 0 && opened == 2);

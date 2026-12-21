@@ -153,8 +153,11 @@ int ft_clear_buffer(struct ftdi_info* ftdi)
 
 #ifdef _WIN32
 	status = ftdi->FT_purge(ftdi->ftdi, PURGE_RX | PURGE_TX);
-#else
+#elif defined(SIO_TCIFLUSH)
 	status = ftdi_tcioflush(ftdi->ftdi);
+#else
+	/* libftdi before 1.5 only provides the legacy purge API. */
+	status = ftdi_usb_purge_buffers(ftdi->ftdi);
 #endif
 	if (status)
 		fprintf(stderr, "Could not clear the FTDI buffers: %d\n", status);
