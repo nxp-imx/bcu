@@ -20,7 +20,7 @@ static int test_accept(int fd, struct sockaddr *addr, socklen_t *length);
 #undef main
 
 static int send_limit, send_error, send_calls;
-static int capture_clients;
+static int capture_clients, capture_reverse_current;
 
 static ssize_t test_send(int fd, const void *buf, size_t len, int flags)
 {
@@ -54,8 +54,13 @@ static int capture_transfer(void *bus, int addr, const unsigned char *tx,
 	if (rx_len) {
 		assert(rx_len == 16);
 		memset(rx, 0, rx_len);
-		rx[0] = 0x08; /* VBUS is 1 V. */
-		rx[8] = capture_clients == 1 ? 0 : 0x80; /* 0 or 50 mV across 100 mOhm. */
+		if (capture_reverse_current) {
+			rx[0] = 0x02; /* 0.25 V */
+			rx[8] = 0xf0; /* -12.5 mV, bipolar */
+		} else {
+			rx[0] = 0x08; /* VBUS is 1 V. */
+			rx[8] = capture_clients == 1 ? 0 : 0x80; /* 0 or 50 mV across 100 mOhm. */
+		}
 	}
 	return 0;
 }
@@ -306,6 +311,40 @@ static size_t read_dump_rows(const char *path, unsigned long *last_time)
 	return count;
 }
 
+static void test_reverse_current(void)
+{
+	struct mapping mappings[] = {
+		{"RAIL", power, "/mock-bus/pac1934{group=1;sensor=1;addr=0x10;rsense1=10;rsense2=0}", 1},
+		{0},
+	};
+	struct board_info board = {.mappings = mappings};
+	struct options_setting options = {.use_bipolar = 1, .pmt = 1};
+	struct server_client client = {.socket = SERVER_INVALID_SOCKET};
+	struct sample_core core;
+	char row[80];
+	FILE *file = tmpfile();
+
+	assert(file);
+	capture_reverse_current = 1;
+	assert(sample_core_init(&core, &options, &board) == 0);
+	assert(sample_core_read(&core) == 0);
+	assert(server_queue_data(&client, &core) == 0);
+	assert(strstr(client.output.data, "RAIL:-328.125000;"));
+	sample_dump_row(&core, file);
+	rewind(file);
+	assert(fgets(row, sizeof(row), file));
+	assert(strstr(row, ",0.262500,-1250.000000,-328.125000\n"));
+
+	core.filter_disconnected_rails = 1;
+	assert(sample_core_read(&core) == 0);
+	assert(core.vnow[0] == 0 && core.cnow[0] == 0 && core.pnow[0] == 0);
+
+	capture_reverse_current = 0;
+	assert(fclose(file) == 0);
+	server_close_client(&client, &core);
+	sample_core_free(&core);
+}
+
 static void test_capture_lifecycle(int quit)
 {
 	struct sockaddr_in address = {0};
@@ -363,6 +402,7 @@ int main(void)
 	test_unsupported_request();
 	test_pending_response();
 	test_closed_peer();
+	test_reverse_current();
 	test_capture_lifecycle(1);
 	test_capture_lifecycle(0);
 	puts("Server protocol and capture lifecycle tests passed.");

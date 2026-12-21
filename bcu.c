@@ -1833,6 +1833,7 @@ struct sample_core {
 	char *previous_path;
 	char *temp_path;
 	int reset_flag;
+	int filter_disconnected_rails;
 	unsigned long start;
 	float degrees;
 };
@@ -2494,7 +2495,8 @@ static int sample_core_read(struct sample_core *core)
 		double vsense = data->vsense[sense->sensor];
 		double voltage = data->vbus[sense->sensor] - vsense / 1000000;
 		double current = vsense / sense->rsense;
-		if (current < -1000 && voltage < 0.4) {
+
+		if (core->filter_disconnected_rails && current < -1000 && voltage < 0.4) {
 			voltage = 0;
 			current = 0;
 		}
@@ -2769,6 +2771,7 @@ static int monitor(struct options_setting* setting)
 	}
 	if (sample_core_init(&core, setting, board) != 0)
 		goto err_out;
+	core.filter_disconnected_rails = 1;
 	if (setting->dump == 1)
 		sample_dump_header(&core, fptr);
 	avgstart = core.start;
