@@ -41,6 +41,13 @@ static int mock_gpio_writes, mock_gpio_read_status, mock_gpio_write_status;
 static const uint16_t *mock_vsense;
 static const char *mock_path;
 
+struct mock_gpio_route {
+	const char *path;
+	struct gpio_device *gpio;
+};
+
+static const struct mock_gpio_route *mock_gpio_routes;
+
 struct mock_sample_bus {
 	struct i2c_device device;
 	uint64_t last_refresh[2]; /* 0x10 and 0x11 on this bus */
@@ -167,14 +174,23 @@ void *test_build_device_linkedlist_smart(void **head, char *path, void *old_head
 
 void *test_build_device_linkedlist_forward(void **head, char *path)
 {
-	(void)path;
 	mock_build_calls++;
+	if (!mock_build_fails) {
+		for (const struct mock_gpio_route *r = mock_gpio_routes; r && r->path; r++) {
+			if (!strcmp(path, r->path))
+				return *head = r->gpio;
+		}
+	}
 	*head = mock_build_fails ? NULL : &mock_eeprom;
 	return *head;
 }
 
 void test_free_device_linkedlist_backward(struct device *device)
 {
+	for (const struct mock_gpio_route *r = mock_gpio_routes; r && r->path; r++) {
+		if (device == &r->gpio->device)
+			return;
+	}
 	assert(device == NULL || device == (struct device *)&mock_eeprom ||
 	       device == &mock_buses[0].device.device || device == &mock_buses[1].device.device ||
 	       device == &mock_sr.device || device == &mock_temp.device);
@@ -730,6 +746,26 @@ static void test_pulse_errors(void)
 		assert(pulse_gpio(&gpio, 0xff, 1) != 0);
 		assert(pulse_calls == 2);
 	}
+}
+
+static void test_onoff_without_remote_enable(void)
+{
+	struct options_setting setting = {0};
+	struct gpio_device gpio = {.gpio_write = mock_pulse_write};
+	struct board_info *board = get_board("bench_imx6ull");
+	char path[MAX_PATH_LENGTH];
+	struct mock_gpio_route routes[] = {{path, &gpio}, {0}};
+	char *argv[] = {"bcu", "onoff", NULL};
+
+	set_options_default(&setting);
+	strcpy(setting.board, board->name);
+	assert(get_gpio_id("remote_en", board) < 0);
+	assert(get_path(path, "onoff", board) >= 0);
+	mock_gpio_routes = routes;
+	pulse_calls = pulse_fail = 0;
+	assert(run_command("onoff", &setting, 2, argv) == EXIT_SUCCESS);
+	assert(pulse_calls == 2);
+	mock_gpio_routes = NULL;
 }
 
 static void test_group_member_mapping_index(void)
@@ -1464,6 +1500,7 @@ int main(void)
 	test_boot_eeprom_errors();
 	test_command_errors();
 	test_pulse_errors();
+	test_onoff_without_remote_enable();
 	test_group_member_mapping_index();
 	test_version_compare();
 	test_board_table();

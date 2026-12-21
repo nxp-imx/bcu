@@ -990,7 +990,7 @@ static int write_named_gpio(struct board_info *board, char *name, unsigned char 
 	return status;
 }
 
-static int deinitialize(struct options_setting *setting)
+static int deinitialize(struct options_setting *setting, int require_remote_en)
 {
 	struct board_info *board = get_board(setting->board);
 	char *const pins[] = {"remote_en", "bootmode_sel"};
@@ -1004,7 +1004,7 @@ static int deinitialize(struct options_setting *setting)
 		int ret;
 
 		if (index < 0) {
-			if (i == 0) {
+			if (i == 0 && require_remote_en) {
 				fprintf(stderr, "Could not find remote_en\n");
 				status = -1;
 			}
@@ -1282,7 +1282,7 @@ static int reset_board(struct options_setting *setting)
 		int ret;
 
 		msleep(500);
-		ret = deinitialize(setting);
+		ret = deinitialize(setting, 0);
 		if (!status)
 			status = ret;
 		if (!ret) {
@@ -1342,7 +1342,7 @@ static int onoff_board(struct options_setting *setting, int delay_ms, int is_ini
 		int ret;
 
 		msleep(500);
-		ret = deinitialize(setting);
+		ret = deinitialize(setting, 0);
 		if (!status)
 			status = ret;
 		if (!ret)
@@ -4276,7 +4276,7 @@ static int cmd_deinit(struct options_setting *setting, int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	return deinitialize(setting);
+	return deinitialize(setting, 1);
 }
 
 static int cmd_version(struct options_setting *setting, int argc, char **argv)
