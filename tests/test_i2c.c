@@ -5,10 +5,18 @@
 #define ft_write test_i2c_ft_write
 #define ft_read test_i2c_ft_read
 #define ft_clear_buffer test_i2c_ft_clear_buffer
+#define ft_init test_ft_init
+#define ft_open_channel test_ft_open_channel
+#define ft_open_channel_by_id test_ft_open_channel_by_id
+#define ft_close test_ft_close
 #include "../chip.c"
 #undef ft_write
 #undef ft_read
 #undef ft_clear_buffer
+#undef ft_init
+#undef ft_open_channel
+#undef ft_open_channel_by_id
+#undef ft_close
 
 enum { PAC_ADDR = 0x10, PIN_DIRECTIONS = 0xa0, PIN_VALUES = 0x80, RETRIED = -1 };
 static const unsigned char sample[] = {
@@ -16,6 +24,58 @@ static const unsigned char sample[] = {
 	0x20, 0x05, 0x40, 0x0a, 0x60, 0x0f, 0x80, 0x14, /* VSENSE */
 };
 static struct ftdi_info mock_ftdi;
+static int opens, closes;
+
+int test_ft_init(struct ftdi_info *fi)
+{
+	assert(!fi->isinit);
+	return 0;
+}
+
+int test_ft_open_channel_by_id(struct ftdi_info *fi, int channel, char *id)
+{
+	assert(!fi->isinit && channel >= 1 && channel <= 4);
+	assert(strcmp(id, GV_LOCATION_ID) == 0);
+	opens++;
+	fi->isinit = 1;
+	return 0;
+}
+
+int test_ft_open_channel(struct ftdi_info *fi, int channel)
+{
+	return test_ft_open_channel_by_id(fi, channel, "");
+}
+
+int test_ft_close(struct ftdi_info *fi)
+{
+	assert(fi->isinit);
+	closes++;
+	fi->isinit = 0;
+	return 0;
+}
+
+static void test_channel_ownership(void)
+{
+	struct ftdi_info *channel_b;
+
+	strcpy(GV_LOCATION_ID, "1-2.1");
+	channel_b = ft4232h_open(1);
+	assert(channel_b && opens == 1 && closes == 0);
+	assert(ft4232h_open(1) == channel_b && opens == 1);
+	ft4232h_i2c_remove_all(0);
+	assert(closes == 0);
+
+	/* A new board must not inherit any handles, even if it uses channel A. */
+	strcpy(GV_LOCATION_ID, "1-2.2");
+	assert(ft4232h_open(0) && opens == 2 && closes == 1);
+	assert(!channel_b->isinit);
+	assert(ft4232h_open(1) == channel_b && opens == 3 && closes == 1);
+	GV_LOCATION_ID[0] = '\0';
+	assert(ft4232h_open(0) && opens == 4 && closes == 3);
+	ft4232h_i2c_remove_all(1);
+	assert(closes == 4);
+}
+
 static struct {
 	unsigned char commands[1024], reply[3 + sizeof(sample) + 1];
 	int command_len, reply_len, consumed;
@@ -195,6 +255,7 @@ void test_i2c_transactions(void)
 	struct pac1934 *pac = pac1934_create("pac1934{addr=0x10}", &bus.i2c_device);
 	struct pac193x_reg_data data = {.vbus = {-1, -2, -3, -4}, .vsense = {-1, -2, -3, -4}};
 
+	test_channel_ownership();
 	assert(pac != NULL);
 
 	for (int nack = -1; nack < 2; nack++) {

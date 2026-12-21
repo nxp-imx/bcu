@@ -113,6 +113,8 @@ struct ftdi_info {
 #endif
 
 	int isinit;
+	int mode;
+	int frequency_khz;
 };
 
 enum BITMODE

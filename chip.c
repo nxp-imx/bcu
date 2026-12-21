@@ -539,11 +539,52 @@ void* pca9847_s32n79_i2cmux_create(char* chip_specification, void* parent)
 }
 
 ////////////////////////////////ft4232h_eeprom///////////////////////////////////
-struct ftdi_info g_ftdi_info[MAX_FT_I2C_CHANNEL_NUMBER];
+static struct ftdi_info g_ftdi_info[MAX_FT_I2C_CHANNEL_NUMBER];
+static char ftdi_location[MAX_LOCATION_ID_LENGTH];
+
+static struct ftdi_info *ft4232h_open(int channel)
+{
+	struct ftdi_info *fi;
+	int status;
+
+	if (channel < 0 || channel >= MAX_FT_I2C_CHANNEL_NUMBER) {
+		fprintf(stderr, "Invalid FTDI channel: %d\n", channel);
+		return NULL;
+	}
+	/* The cache belongs to one physical device. Close even channel B
+	 * when switching boards, regardless of the process-exit policy.
+	 */
+	if (strcmp(ftdi_location, GV_LOCATION_ID)) {
+		status = 0;
+		for (int i = 0; i < MAX_FT_I2C_CHANNEL_NUMBER; i++) {
+			if (g_ftdi_info[i].isinit && ft_close(&g_ftdi_info[i]))
+				status = -1;
+		}
+		if (status)
+			return NULL;
+		strcpy(ftdi_location, GV_LOCATION_ID);
+	}
+
+	fi = &g_ftdi_info[channel];
+	if (fi->isinit)
+		return fi;
+	status = ft_init(fi);
+	if (!status) {
+		if (GV_LOCATION_ID[0])
+			status = ft_open_channel_by_id(fi, channel + 1, GV_LOCATION_ID);
+		else
+			status = ft_open_channel(fi, channel + 1);
+	}
+	if (status) {
+		fprintf(stderr, "Failed to open FTDI channel %d: %d\n", channel, status);
+		return NULL;
+	}
+	fi->mode = BM_RESET;
+	return fi;
+}
 
 void* ft4232h_eeprom_create(char* chip_specification, void* parent)
 {
-	int status = 0;
 	struct ft4232h_eeprom* ftee = malloc(sizeof(struct ft4232h_eeprom));
 	if (ftee == NULL)
 	{
@@ -552,45 +593,20 @@ void* ft4232h_eeprom_create(char* chip_specification, void* parent)
 	}
 
 	(void)chip_specification;
-	ftee->ftdi_info = &g_ftdi_info[0];
 #ifdef _WIN32
-	if (ftee->ftdi_info->ftdi == NULL && g_ftdi_info[1].ftdi)
-		ftee->ftdi_info = &g_ftdi_info[1];
+	ftee->ftdi_info = ft4232h_open(1);
+#else
+	ftee->ftdi_info = ft4232h_open(0);
 #endif
+	if (!ftee->ftdi_info) {
+		free(ftee);
+		return NULL;
+	}
 	ftee->eeprom_device.device.parent = parent;
 	ftee->eeprom_device.device.free = NULL;
 	ftee->eeprom_device.eeprom_read = ft4232h_eeprom_read;
 	ftee->eeprom_device.eeprom_write = ft4232h_eeprom_write;
 	ftee->eeprom_device.eeprom_erase = ft4232h_eeprom_erase;
-	ft_init(ftee->ftdi_info);
-	
-	if (!ftee->ftdi_info->isinit)
-	{
-		if (strlen(GV_LOCATION_ID) == 0) {
-#if defined(__linux__) || defined(__APPLE__)
-			status = ft_open_channel(ftee->ftdi_info, 0);
-#else
-			status = ft_open_channel(ftee->ftdi_info, 2);
-#endif
-		}
-		else {
-#if defined(__linux__) || defined(__APPLE__)
-			status = ft_open_channel_by_id(ftee->ftdi_info, 0, GV_LOCATION_ID);
-#else
-			status = ft_open_channel_by_id(ftee->ftdi_info, 2, GV_LOCATION_ID);
-#endif
-		}
-	}
-
-	if (status != 0)
-	{
-		printf("failed to open ftdi device, err = %d\n", status);
-#if defined(__linux__) || defined(__APPLE__)
-		printf("***please make sure you run bcu with sudo\n");
-#endif
-		free(ftee);
-		return NULL;
-	}
 
 	return ftee;
 }
@@ -656,44 +672,22 @@ void* ft4232h_i2c_create(char* chip_specification, void* parent)
 	else
 		ft->val_bitmask = extract_parameter_value(chip_specification, "val_bitmask");
 
-	ft->ftdi_info = &g_ftdi_info[ft->channel];
-	for (int i = 0; i < MAX_FT_I2C_CHANNEL_NUMBER; i++)
-	{
-		if (g_ftdi_info[i].isinit & 0xF0)
-		{
-			g_ftdi_info[i].isinit = 0x1;
-			if (ft->ftdi_info->isinit & 0xF)
-				ft->ftdi_info->isinit = 0x10;
-		}
+	ft->ftdi_info = ft4232h_open(ft->channel);
+	if (!ft->ftdi_info) {
+		free(ft);
+		return NULL;
 	}
 
-	if (!(ft->ftdi_info->isinit & 0xF))
-	{
-		if (!(ft->ftdi_info->isinit & 0xF0))
-		{
-			ft_init(ft->ftdi_info);
-			int status = 0;
-			if (strlen(GV_LOCATION_ID) == 0) {
-				status = ft_open_channel(ft->ftdi_info, ft->channel + 1);
-			}
-			else {
-				status = ft_open_channel_by_id(ft->ftdi_info, ft->channel + 1, GV_LOCATION_ID);
-			}
-
-			if (status != 0)
-			{
-				printf("failed to open ftdi device!\n");
-#if defined(__linux__) || defined(__APPLE__)
-				printf("***please make sure you run bcu with sudo\n");
-#endif		
-				free(ft);
-				return NULL;
-			}
+	if (ft->ftdi_info->mode != BM_MPSSE ||
+	    ft->ftdi_info->frequency_khz != ft->i2c_device.frequency_khz) {
+		if (ft4232h_i2c_init(ft)) {
+			ft_close(ft->ftdi_info);
+			free(ft);
+			return NULL;
 		}
-		ft4232h_i2c_init(ft);
-		ft->ftdi_info->isinit = 0x1;
+		ft->ftdi_info->mode = BM_MPSSE;
+		ft->ftdi_info->frequency_khz = ft->i2c_device.frequency_khz;
 	}
-	//printf("ft4232h created!\n");
 	return ft;
 }
 
@@ -710,11 +704,7 @@ void ft4232h_i2c_remove_all(int enable_1_exit_handler)
 			continue;
 
 		if (g_ftdi_info[i].isinit)
-		{
 			ft_close(&g_ftdi_info[i]);
-			g_ftdi_info[i].isinit = 0;
-		}
-			// ft4232h_i2c_free(&g_ft[i]);
 	}
 }
 
@@ -1036,35 +1026,19 @@ void* ft4232h_gpio_create(char* chip_specification, void* parent)
 	ft->gpio_device.pin_bitmask = extract_parameter_value(chip_specification, "pin_bitmask");
 	ft->channel = extract_parameter_value(chip_specification, "channel");
 
-	ft->ftdi_info = &g_ftdi_info[ft->channel];
-	if (!ft->ftdi_info->isinit)
-	{
-		ft_init(ft->ftdi_info);
-		int status = 0;
-		if (strlen(GV_LOCATION_ID) == 0) {
-			status = ft_open_channel(ft->ftdi_info, ft->channel + 1);
-		}
-		else {
-			status = ft_open_channel_by_id(ft->ftdi_info, ft->channel + 1, GV_LOCATION_ID);
-		}
+	ft->ftdi_info = ft4232h_open(ft->channel);
+	if (!ft->ftdi_info) {
+		free(ft);
+		return NULL;
+	}
 
-		if (status != 0)
-		{
-			printf("failed to open ftdi device!\n");
-#if defined(__linux__) || defined(__APPLE__)
-			printf("***please make sure you run bcu with sudo\n");
-#endif			
-
+	if (ft->ftdi_info->mode == BM_MPSSE) {
+		if (ft_set_bitmode(ft->ftdi_info, 0, BM_RESET)) {
+			ft_close(ft->ftdi_info);
 			free(ft);
 			return NULL;
 		}
-		ft->ftdi_info->isinit = ft->ftdi_info->isinit << 4;
-	}
-
-	if (ft->ftdi_info->isinit & 0xF)
-	{
-		ft_set_bitmode(ft->ftdi_info, 0, 0);
-		ft->ftdi_info->isinit = ft->ftdi_info->isinit << 4;
+		ft->ftdi_info->mode = BM_RESET;
 	}
 
 	return ft;
