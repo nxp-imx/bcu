@@ -90,20 +90,21 @@ static const char *get_code_definition(int field, unsigned int code_idx)
 	return "Unknown";
 }
 
-void bcu_random_sn(unsigned char* sn, int len)
+static void bcu_random_sn(unsigned char *sn, size_t size)
 {
-	int i;
+	static const char digits[] = "0123456789ABCDEF";
+
+	if (!size)
+		return;
 
 #ifdef _WIN32
 	srand(GetTickCount64());
 #else
 	srand((unsigned)(clock()));
 #endif
-	for (i = 0; i < len; i++)
-	{
-		sprintf((char *)&sn[i], "%1X", rand() % 16);
-	}
-	sn[i] = 0;
+	for (size_t i = 0; i < size - 1; i++)
+		sn[i] = digits[rand() % 16];
+	sn[size - 1] = '\0';
 }
 
 int bcu_ftdi_eeprom_erase(struct eeprom_device* eeprom)
@@ -128,55 +129,68 @@ static int read_user_area(struct eeprom_device *eeprom, struct ftdi_eeprom_user_
 	return 0;
 }
 
-int bcu_ftdi_eeprom_read(struct eeprom_device* eeprom, unsigned int read_idx, void* read_buf)
+static int copy_eeprom_field(void *dest, size_t size, const void *value, size_t length)
 {
-	struct ftdi_eeprom_user_area data, *eeprom_ua_data = &data;
-	unsigned char serial[BCU_FTDI_EEPROM_SN_LEN];
-	int ret = read_user_area(eeprom, &data, serial), temp = 0;
+	if (size < length)
+		return -1;
+	memcpy(dest, value, length);
+	return 0;
+}
 
+static int copy_eeprom_revision(void *dest, size_t size, unsigned char letter,
+				unsigned char number)
+{
+	char revision[] = {'A' + letter, '0' + number, '\0'};
+
+	return copy_eeprom_field(dest, size, revision, sizeof(revision));
+}
+
+int bcu_ftdi_eeprom_read(struct eeprom_device *eeprom, unsigned int read_idx,
+			void *read_buf, size_t size)
+{
+	struct ftdi_eeprom_user_area data;
+	unsigned char serial[BCU_FTDI_EEPROM_SN_LEN];
+	const char *definition;
+	unsigned char byte;
+	unsigned short sn;
+	int ret;
+
+	if (!read_buf || !size)
+		return -1;
+	ret = read_user_area(eeprom, &data, serial);
 	if (ret)
 		return ret;
 
-	switch (read_idx)
-	{
+	switch (read_idx) {
 	case ftdi_eeprom_config_flag:
-		temp = eeprom_ua_data->config_flag;
-		memcpy(read_buf, &temp, sizeof(char));
-		break;
+		byte = data.config_flag;
+		return copy_eeprom_field(read_buf, size, &byte, sizeof(byte));
 	case ftdi_eeprom_board_id:
-		strcpy(read_buf, get_code_definition(ftdi_eeprom_board_id, eeprom_ua_data->board_id));
+		definition = get_code_definition(read_idx, data.board_id);
 		break;
 	case ftdi_eeprom_board_rev:
-		((char *)read_buf)[0] = 'A' + eeprom_ua_data->board_rev_c;
-		((char *)read_buf)[1] = '0' + eeprom_ua_data->board_rev_n;
-		break;
+		return copy_eeprom_revision(read_buf, size, data.board_rev_c, data.board_rev_n);
 	case ftdi_eeprom_soc_id:
-		strcpy(read_buf, get_code_definition(ftdi_eeprom_soc_id, eeprom_ua_data->soc_id));
+		definition = get_code_definition(read_idx, data.soc_id);
 		break;
 	case ftdi_eeprom_soc_rev:
-		((char *)read_buf)[0] = 'A' + eeprom_ua_data->soc_rev_c;
-		((char *)read_buf)[1] = '0' + eeprom_ua_data->soc_rev_n;
-		break;
+		return copy_eeprom_revision(read_buf, size, data.soc_rev_c, data.soc_rev_n);
 	case ftdi_eeprom_pmic_id:
-		strcpy(read_buf, get_code_definition(ftdi_eeprom_pmic_id, eeprom_ua_data->pmic_id));
+		definition = get_code_definition(read_idx, data.pmic_id);
 		break;
 	case ftdi_eeprom_pmic_rev:
-		((char *)read_buf)[0] = 'A' + eeprom_ua_data->pmic_rev_c;
-		((char *)read_buf)[1] = '0' + eeprom_ua_data->pmic_rev_n;
-		break;
+		return copy_eeprom_revision(read_buf, size, data.pmic_rev_c, data.pmic_rev_n);
 	case ftdi_eeprom_nbr_pwr_rails:
-		temp = eeprom_ua_data->nbr_pwr_rails;
-		memcpy(read_buf, &temp, sizeof(char));
-		break;
+		byte = data.nbr_pwr_rails;
+		return copy_eeprom_field(read_buf, size, &byte, sizeof(byte));
 	case ftdi_eeprom_sn:
-		temp = eeprom_ua_data->sn;
-		memcpy(read_buf, &temp, sizeof(short));
-		break;
+		sn = data.sn;
+		return copy_eeprom_field(read_buf, size, &sn, sizeof(sn));
 	default:
-		break;
+		return -1;
 	}
 
-	return ret;
+	return copy_eeprom_field(read_buf, size, definition, strlen(definition) + 1);
 }
 
 int bcu_ftdi_eeprom_read_code(struct eeprom_device* eeprom, unsigned int read_idx, void* read_buf)
@@ -291,7 +305,7 @@ int bcu_ftdi_eeprom_write_default(struct eeprom_device* eeprom, const struct ftd
 
 	if (!ua_data)
 		return -1;
-	bcu_random_sn(sn, BCU_FTDI_EEPROM_SN_LEN - 1);
+	bcu_random_sn(sn, sizeof(sn));
 	return write_user_area(eeprom, ua_data, sn);
 }
 

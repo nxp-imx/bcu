@@ -353,11 +353,14 @@ static void test_eeprom_user_area(void)
 	struct ftdi_eeprom_user_area expected_board = defaults;
 	unsigned char first_write[BCU_FTDI_EEPROM_USE_LEN];
 	unsigned short sn = 555;
+	char revision[3] = "xx";
+	char model[128];
 
 	user_area.device.eeprom_read = user_area_read;
 	user_area.device.eeprom_write = user_area_write;
 	user_area.read_status = FTDI_EEPROM_NOT_PROGRAMMED;
-	assert(bcu_ftdi_eeprom_read(&user_area.device, ftdi_eeprom_sn, &sn) == FTDI_EEPROM_NOT_PROGRAMMED && sn == 555);
+	assert(bcu_ftdi_eeprom_read(&user_area.device, ftdi_eeprom_sn, &sn, sizeof(sn)) ==
+	       FTDI_EEPROM_NOT_PROGRAMMED && sn == 555);
 	assert(bcu_eeprom_checkboard(&user_area.device, &expected_board) == FTDI_EEPROM_NOT_PROGRAMMED);
 	assert(bcu_ftdi_eeprom_print(&user_area.device) == FTDI_EEPROM_NOT_PROGRAMMED);
 	assert(bcu_ftdi_eeprom_update_usr_sn(&user_area.device, sn) == FTDI_EEPROM_NOT_PROGRAMMED && !user_area.writes);
@@ -375,7 +378,15 @@ static void test_eeprom_user_area(void)
 	expected_board.board_id++;
 	assert(bcu_eeprom_checkboard(&user_area.device, &expected_board) == BCU_EEPROM_MODEL_MISMATCH);
 	assert(bcu_ftdi_eeprom_update_usr_sn(&user_area.device, 555) == 0);
-	assert(bcu_ftdi_eeprom_read(&user_area.device, ftdi_eeprom_sn, &sn) == 0 && sn == 555);
+	assert(bcu_ftdi_eeprom_read(&user_area.device, ftdi_eeprom_sn, &sn, sizeof(sn) - 1) < 0);
+	assert(bcu_ftdi_eeprom_read(&user_area.device, ftdi_eeprom_sn, &sn, sizeof(sn)) == 0 && sn == 555);
+	assert(bcu_ftdi_eeprom_read(&user_area.device, ftdi_eeprom_board_rev,
+				   revision, sizeof(revision) - 1) < 0 && !strcmp(revision, "xx"));
+	assert(bcu_ftdi_eeprom_read(&user_area.device, ftdi_eeprom_board_rev,
+				   revision, sizeof(revision)) == 0 && !strcmp(revision, "B3"));
+	assert(bcu_ftdi_eeprom_read(&user_area.device, ftdi_eeprom_board_id, model, 1) < 0);
+	assert(bcu_ftdi_eeprom_read(&user_area.device, ftdi_eeprom_board_id,
+				   model, sizeof(model)) == 0 && model[0]);
 }
 
 void test_port_open(void)

@@ -31,6 +31,7 @@
 #ifndef BCU_FTDI_EEPROM_H
 #define BCU_FTDI_EEPROM_H
 
+#include <stddef.h>
 #include "chip.h"
 
 #define BCU_FTDI_EEPROM_UAREA_SADDR FTDI_EEPROM_UAREA_START
@@ -82,7 +83,9 @@ struct ftdi_eeprom_data
 };
 
 int bcu_ftdi_eeprom_erase(struct eeprom_device* eeprom);
-int bcu_ftdi_eeprom_read(struct eeprom_device* eeprom, unsigned int read_idx, void* read_buf);
+/* size is in bytes; string fields include the terminating NUL. */
+int bcu_ftdi_eeprom_read(struct eeprom_device *eeprom, unsigned int read_idx,
+			void *read_buf, size_t size);
 int bcu_ftdi_eeprom_print(struct eeprom_device* eeprom);
 int bcu_ftdi_eeprom_write(struct eeprom_device* eeprom, unsigned int write_idx, void* write_buf);
 int bcu_ftdi_eeprom_write_default(struct eeprom_device* eeprom, const struct ftdi_eeprom_user_area* ua_data);
