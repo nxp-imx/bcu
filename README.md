@@ -26,10 +26,9 @@ ________________________________________________________________________________
     - `--devmode` relaxes the Snap sandbox. A strict install (`sudo snap install bcu-nxp`) does not install host rules. For USB use in strict mode, connect `sudo snap connect bcu-nxp:raw-usb` if it is not already connected. Use `sudo snap run bcu-nxp` or have an administrator provision the [FTDI udev rule](snap/local/udev/70-bcu-nxp-ftdi.rules) for non-root access.
     - The rule grants access to the active local seat and to members of `dialout`. For SSH or headless use on Ubuntu, if `id -nG` does not list `dialout`, run `sudo usermod -aG dialout "$USER"` once, then log out and back in. No `sudo` is needed to run BCU after that. If an already plugged-in FTDI device still does not get the new permissions, reconnect it.
 
- - Ubuntu 18.04 or above, 64bit, using binary provided from release page
-    - Need install these libraries
-      - $ sudo apt-get install libftdi1-2 libyaml-dev libconfuse-dev
-    - On Ubuntu 20.04 or later on ARM64, download `bcu_ubuntu_arm64` from GitHub Releases. Install `libftdi1-2`, `libyaml-0-2`, and `libusb-1.0-0`, then run `chmod +x bcu_ubuntu_arm64` before use.
+ - Ubuntu with a native binary from GitHub Releases
+    - On x86-64, download `bcu` for Ubuntu 18.04 or later. On ARM64, download `bcu_ubuntu_arm64` for Ubuntu 20.04 or later.
+    - Install the runtime libraries with `sudo apt-get install libftdi1-2 libyaml-0-2 libusb-1.0-0` and make the downloaded binary executable with `chmod +x`.
     - For non-root USB access, install the [FTDI udev rule](snap/local/udev/70-bcu-nxp-ftdi.rules) in `/etc/udev/rules.d/`, reload the rules, and reconnect the FTDI device.
 
  - Mac OS 11.x Big Sur or above, x64

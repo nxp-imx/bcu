@@ -15,8 +15,10 @@ jobs:
         include:
           - os: ubuntu-latest
             asset: bcu
+            image: ubuntu:18.04
           - os: ubuntu-24.04-arm
             asset: bcu_ubuntu_arm64
+            image: ubuntu:20.04
           - os: macos-latest
             asset: bcu_mac
           - os: windows-latest
@@ -37,18 +39,22 @@ jobs:
           submodules: true
           persist-credentials: false
 
-      - name: Build with Ubuntu 24.04 Docker
+      - name: Build on oldest supported Ubuntu runtime
         if: runner.os == 'Linux'
+        env:
+          BUILD_IMAGE: ${{ matrix.image }}
         run: |
-          # The multi-arch image runs natively on each Ubuntu runner.
+          # Keep the release ABI compatible with the documented runtime.
           docker run --rm --volume "$GITHUB_WORKSPACE:/workspace" --workdir /workspace \
             --env CI_BUILD_VERSION --env DEBIAN_FRONTEND=noninteractive --env TZ=UTC \
-            ubuntu:24.04 bash -euc '
+            "$BUILD_IMAGE" bash -euc '
               apt-get update
               apt-get install -y libyaml-dev libftdi1-dev libusb-1.0-0-dev cmake build-essential pkg-config git
               git config --global --add safe.directory /workspace
-              cmake -S . -B build
-              cmake --build build --parallel
+              mkdir -p build
+              (cd build && cmake ..)
+              cmake --build build -- -j "$(nproc)"
+              ./build/bcu -h >/dev/null
             '
           install -m 755 build/bcu "$BCU_ASSET"
 
