@@ -3593,8 +3593,8 @@ static int select_auto_board(struct options_setting *setting, int selection)
 	struct board_info *board;
 
 	if (selection == NO_BOARD_AND_ID || selection == NO_ID) {
-		ft_list_devices(ids, &count, LIST_DEVICE_MODE_OUTPUT);
-		if (count < 1 || count > MAX_NUMBER_OF_USB_DEVICES) {
+		if (ft_list_devices(ids, &count, LIST_DEVICE_MODE_OUTPUT) ||
+		    count < 1 || count > MAX_NUMBER_OF_USB_DEVICES) {
 			fprintf(stderr, "Could not enumerate FTDI boards.\n");
 			return -1;
 		}
@@ -3667,9 +3667,12 @@ static int lsftdi(struct options_setting* setting)
 	setting->no_release_pins = 1;
 	char location_id_str[MAX_NUMBER_OF_USB_DEVICES][MAX_LOCATION_ID_LENGTH];
 	if (!setting->auto_find_board)
-		ft_list_devices(location_id_str, &board_num, LIST_DEVICE_MODE_PRINT);
+		return ft_list_devices(location_id_str, &board_num, LIST_DEVICE_MODE_PRINT);
 	else
-	{	ft_list_devices(location_id_str, &board_num, LIST_DEVICE_MODE_OUTPUT);
+	{
+		if (ft_list_devices(location_id_str, &board_num, LIST_DEVICE_MODE_OUTPUT) ||
+		    board_num == 0)
+			return -1;
 
 		if (board_num > 1)
 		{

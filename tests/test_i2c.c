@@ -24,7 +24,7 @@ static const unsigned char sample[] = {
 	0x20, 0x05, 0x40, 0x0a, 0x60, 0x0f, 0x80, 0x14, /* VSENSE */
 };
 static struct ftdi_info mock_ftdi;
-static int opens, closes;
+static int opens, closes, fail_open;
 
 int test_ft_init(struct ftdi_info *fi)
 {
@@ -32,11 +32,13 @@ int test_ft_init(struct ftdi_info *fi)
 	return 0;
 }
 
-int test_ft_open_channel_by_id(struct ftdi_info *fi, int channel, char *id)
+int test_ft_open_channel_by_id(struct ftdi_info *fi, int channel, const char *id)
 {
 	assert(!fi->isinit && channel >= 1 && channel <= 4);
 	assert(strcmp(id, GV_LOCATION_ID) == 0);
 	opens++;
+	if (fail_open)
+		return -1;
 	fi->isinit = 1;
 	return 0;
 }
@@ -74,6 +76,14 @@ static void test_channel_ownership(void)
 	assert(ft4232h_open(0) && opens == 4 && closes == 3);
 	ft4232h_i2c_remove_all(1);
 	assert(closes == 4);
+
+	fail_open = 1;
+	assert(ft4232h_open(1) == NULL);
+	assert(!channel_b->isinit);
+	fail_open = 0;
+	assert(ft4232h_open(1) == channel_b);
+	ft4232h_i2c_remove_all(1);
+	assert(closes == 5);
 }
 
 static struct {

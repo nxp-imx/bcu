@@ -62,7 +62,6 @@ typedef struct eeprom_data {
 } EEPROM_DATA, *PEEPROM_DATA;
 
 typedef PVOID FT_HANDLE;
-typedef int(__stdcall* pFT_open)(int, FT_HANDLE*);
 typedef int(__stdcall* pFT_open_ex)(PVOID, DWORD, FT_HANDLE*);
 typedef int(__stdcall* pFT_set_bitmode)(FT_HANDLE, int, int);
 typedef int(__stdcall* pFT_write)(FT_HANDLE, LPVOID, DWORD, LPDWORD);
@@ -90,7 +89,6 @@ struct ftdi_info {
 
 	FT_HANDLE ftdi;
 
-	pFT_open FT_open;
 	pFT_set_bitmode FT_set_bitmode;
 	pFT_write FT_write;
 	pFT_read FT_read;
@@ -129,14 +127,14 @@ enum BITMODE
 };
 
 #define MAX_NUMBER_OF_USB_DEVICES 127
-#define MAX_LOCATION_ID_LENGTH 21
+#define MAX_LOCATION_ID_LENGTH 32
 #define MAX_USB_LAYERS 7
 #define LIST_DEVICE_MODE_PRINT		0
 #define LIST_DEVICE_MODE_OUTPUT		1
 
 int ft_init(struct ftdi_info* ftdi);
 int ft_open_channel(struct ftdi_info* fi, int channel);
-int ft_open_channel_by_id(struct ftdi_info* fi, int channel, char* id);
+int ft_open_channel_by_id(struct ftdi_info* fi, int channel, const char* id);
 int ft_close(struct ftdi_info* ftdi);
 int ft_set_bitmode(struct ftdi_info* ftdi, int mask, int mode);
 /* Return the transferred byte count, or a negative value on failure. */
@@ -144,7 +142,7 @@ int ft_write(struct ftdi_info* ftdi, unsigned char* buffer, int size);
 int ft_read(struct ftdi_info* ftdi, unsigned char* buffer, int size);
 int ft_read_pins(struct ftdi_info* ftdi, unsigned char* pins);
 int ft_clear_buffer(struct ftdi_info* ftdi);
-void ft_list_devices(char location_str[][MAX_LOCATION_ID_LENGTH], int *board_num, int mode);
+int ft_list_devices(char location_str[][MAX_LOCATION_ID_LENGTH], int *board_num, int mode);
 void us_sleep(int duration);
 void msleep(int duration);
 int ft_erase_eeprom(struct ftdi_info* ftdi);

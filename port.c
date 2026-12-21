@@ -47,6 +47,9 @@
 
 char GV_LOCATION_ID[MAX_LOCATION_ID_LENGTH] = "";
 
+#define FT4232H_VENDOR_ID  0x0403
+#define FT4232H_PRODUCT_ID 0x6011
+
 #ifdef _WIN32
 EEPROM_DATA epdata = { 0 };
 #endif
@@ -55,34 +58,39 @@ int ft_init(struct ftdi_info* ftdi)
 {
 	(void)ftdi;
 #ifdef _WIN32
-	HINSTANCE hGetProcIDDLL = LoadLibrary("ftd2xx.dll");
+	static HMODULE d2xx;
 
-	if (!hGetProcIDDLL) {
-		printf("loading process failed\n");
+	if (!d2xx)
+		d2xx = LoadLibraryA("ftd2xx.dll");
+	if (!d2xx) {
+		fprintf(stderr, "Could not load ftd2xx.dll\n");
 		return -1;
 	}
-	ftdi->FT_open = (pFT_open)GetProcAddress(hGetProcIDDLL, "FT_Open");
-	ftdi->FT_open_ex = (pFT_open_ex)GetProcAddress(hGetProcIDDLL, "FT_OpenEx");
 
-	if (!ftdi->FT_open) {
-		printf("ft_init: load failed\n");
-		return -1;
-	}
-	ftdi->FT_set_bitmode = (pFT_set_bitmode)GetProcAddress(hGetProcIDDLL, "FT_SetBitMode");
-	ftdi->FT_write = (pFT_write)GetProcAddress(hGetProcIDDLL, "FT_Write");
-	ftdi->FT_read = (pFT_read)GetProcAddress(hGetProcIDDLL, "FT_Read");
-	ftdi->FT_close = (pFT_close)GetProcAddress(hGetProcIDDLL, "FT_Close");
-	ftdi->FT_create_device_info_list = (pFT_create_device_info_list)GetProcAddress(hGetProcIDDLL, "FT_CreateDeviceInfoList");
-	ftdi->FT_get_device_info_detail = (pFT_get_device_info_detail)GetProcAddress(hGetProcIDDLL, "FT_GetDeviceInfoDetail");
-	ftdi->FT_get_bitmode = (pFT_get_bitmode)GetProcAddress(hGetProcIDDLL, "FT_GetBitMode");
-	ftdi->FT_set_timeouts = (pFT_set_timeouts)GetProcAddress(hGetProcIDDLL, "FT_SetTimeouts");
-	ftdi->FT_purge = (pFT_purge)GetProcAddress(hGetProcIDDLL, "FT_Purge");
-	ftdi->FT_EEPROM_erase = (pFT_EEPROM_erase)GetProcAddress(hGetProcIDDLL, "FT_EraseEE");
-	ftdi->FT_EEPROM_read = (pFT_EEPROM_read)GetProcAddress(hGetProcIDDLL, "FT_EE_Read");
-	ftdi->FT_EEPROM_program = (pFT_EEPROM_program)GetProcAddress(hGetProcIDDLL, "FT_EE_Program");
-	ftdi->FT_EE_uasize = (pFT_EE_uasize)GetProcAddress(hGetProcIDDLL, "FT_EE_UASize");
-	ftdi->FT_EE_uaread = (pFT_EE_uaread)GetProcAddress(hGetProcIDDLL, "FT_EE_UARead");
-	ftdi->FT_EE_uawrite = (pFT_EE_uawrite)GetProcAddress(hGetProcIDDLL, "FT_EE_UAWrite");
+#define FT_LOAD(member, symbol) do { \
+	ftdi->member = (p##member)GetProcAddress(d2xx, symbol); \
+	if (!ftdi->member) { \
+		fprintf(stderr, "ftd2xx.dll does not export %s\n", symbol); \
+		return -1; \
+	} \
+} while (0)
+	FT_LOAD(FT_open_ex, "FT_OpenEx");
+	FT_LOAD(FT_set_bitmode, "FT_SetBitMode");
+	FT_LOAD(FT_write, "FT_Write");
+	FT_LOAD(FT_read, "FT_Read");
+	FT_LOAD(FT_close, "FT_Close");
+	FT_LOAD(FT_create_device_info_list, "FT_CreateDeviceInfoList");
+	FT_LOAD(FT_get_device_info_detail, "FT_GetDeviceInfoDetail");
+	FT_LOAD(FT_get_bitmode, "FT_GetBitMode");
+	FT_LOAD(FT_set_timeouts, "FT_SetTimeouts");
+	FT_LOAD(FT_purge, "FT_Purge");
+	FT_LOAD(FT_EEPROM_erase, "FT_EraseEE");
+	FT_LOAD(FT_EEPROM_read, "FT_EE_Read");
+	FT_LOAD(FT_EEPROM_program, "FT_EE_Program");
+	FT_LOAD(FT_EE_uasize, "FT_EE_UASize");
+	FT_LOAD(FT_EE_uaread, "FT_EE_UARead");
+	FT_LOAD(FT_EE_uawrite, "FT_EE_UAWrite");
+#undef FT_LOAD
 
 	epdata.verify1 = 0x00000000;
 	epdata.verify2 = 0xffffffff;
@@ -106,105 +114,26 @@ int ft_init(struct ftdi_info* ftdi)
 	return 0;
 }
 
-enum d2xx_open_method
+int ft_open_channel(struct ftdi_info *fi, int channel)
 {
-	OPEN_BY_SERIAL_NUMBER = 1,
-	OPEN_BY_DESCRIPTION = 2,
-	OPEN_BY_LOCATION = 4
-};
-
-/*issue: need to consider index  number, vender id, and product id*/
-int ft_open_channel(struct ftdi_info* fi, int channel)
-{
-#ifdef _WIN32
-	//char channel_serial_number
-	//if(channel==0)
-	//	ftdi-FT_open_ex();
-
-	int status = 0;
-	EEPROM_DATA ep_data;
-	char temp[64];
-	char sn[64] = { 0 };
-	ep_data.verify1 = 0x00000000;
-	ep_data.verify2 = 0xffffffff;
-	ep_data.ver = 0x4;
-	ep_data.mfr = temp;
-	ep_data.mfrid = temp;
-	ep_data.desc = temp;
-	ep_data.sn = sn;
-
-	//change to use bus B, it should always be found, because it will not be used as COM port.
-	fi->FT_open(1, &fi->ftdi);
-	fi->FT_EEPROM_read(fi->ftdi, &ep_data);
-	fi->FT_close(fi->ftdi);
-
-	if (channel == 0)
-		status = fi->FT_open_ex(strcat(sn, "A"), OPEN_BY_SERIAL_NUMBER, &fi->ftdi);
-	else if (channel == 1)
-		status = fi->FT_open_ex(strcat(sn, "A"), OPEN_BY_SERIAL_NUMBER, &fi->ftdi);
-	else if (channel == 2)
-		status = fi->FT_open_ex(strcat(sn, "B"), OPEN_BY_SERIAL_NUMBER, &fi->ftdi);
-	else if (channel == 3)
-		status = fi->FT_open_ex(strcat(sn, "C"), OPEN_BY_SERIAL_NUMBER, &fi->ftdi);
-	else if (channel == 4)
-		status = fi->FT_open_ex(strcat(sn, "D"), OPEN_BY_SERIAL_NUMBER, &fi->ftdi);
-	else
-	{
-		status = -1;
-		printf("open channel can only range from 0 to 4");
-
-	}
-	fi->FT_set_timeouts(fi->ftdi, 300, 300);
-	//status = fi->FT_open_ex(0x192, OPEN_BY_LOCATION, &fi->ftdi);
-	if (!status)
-		fi->isinit = 1;
-	return status;
-
-	//return fi->FT_open(1, &(fi->ftdi));
-
-#else
-	/*
-	fi->ftdi = ftdi_new();
-	int status=ftdi_set_interface(fi->ftdi, channel+1);
-	status=ftdi_usb_open_desc_index(fi->ftdi, VENDOR_ID, PRODUCT_ID,NULL,NULL, 0);
-	//status=ftdi_usb_open_bus_addr(ftdi->ftdi, 2,34);
-	//printf("ftdi open status:%d\n", status);
-	*/
-	int status = ft_open_channel_by_id(fi, channel, NULL);
-	if (!status)
-		fi->isinit = 1;
-	return status;
-#endif
+	return ft_open_channel_by_id(fi, channel, NULL);
 }
 
-int ft_close(struct ftdi_info* fi)
+int ft_close(struct ftdi_info *fi)
 {
+	int status;
+
+	if (!fi->isinit)
+		return 0;
 #ifdef _WIN32
-	int num = fi->FT_close(fi->ftdi);
-	//printf("%d\n",num);
-	fi->isinit = 0;
-	return num;
+	status = fi->FT_close(fi->ftdi);
 #else
-
-	if (fi->ftdi->usb_dev != NULL)
-		if (libusb_release_interface(fi->ftdi->usb_dev, fi->ftdi->interface) < 0)
-			printf("release interface failure\n");
-
-#ifndef __APPLE__
-	if (fi->ftdi->usb_dev != NULL)
-		if (libusb_attach_kernel_driver(fi->ftdi->usb_dev, fi->ftdi->interface) < 0)
-			printf("failure attach kernel driver again\n");
-#endif
-
-	if (fi->ftdi->usb_dev != NULL)
-                if (libusb_kernel_driver_active(fi->ftdi->usb_dev, fi->ftdi->interface) < 0)
-                        printf("failure active kernel driver again\n");
-
-	ftdi_usb_close(fi->ftdi);
+	status = ftdi_usb_close(fi->ftdi);
 	ftdi_free(fi->ftdi);
-	fi->isinit = 0;
-	return 0;
 #endif
+	fi->ftdi = NULL;
+	fi->isinit = 0;
+	return status;
 }
 
 int ft_set_bitmode(struct ftdi_info* ftdi, int mask, int mode)
@@ -284,266 +213,170 @@ void msleep(int duration)
 #endif
 }
 
-void ft_list_devices(char location_str[][MAX_LOCATION_ID_LENGTH], int *board_num, int mode)
-{
 #ifdef _WIN32
-	struct ftdi_info ft;
-	ft_init(&ft);
-	int ftStatus;
-	FT_HANDLE ftHandleTemp;
-	DWORD numDevs;
-	DWORD Flags;
-	DWORD ID;
-	DWORD Type;
-	DWORD loc_id;
-	char SerialNumber[16];
-	char Description[64]; // create the device information list
-	DWORD board_table[MAX_NUMBER_OF_USB_DEVICES][5]; //used for recording the location id of the board
-	char location_id_str[MAX_NUMBER_OF_USB_DEVICES][MAX_LOCATION_ID_LENGTH];
-	char board_serial[MAX_NUMBER_OF_USB_DEVICES][16]; // Add array to store serial numbers
-	char board_description[MAX_NUMBER_OF_USB_DEVICES][64]; // Add array to store product descriptions
-	int detected_boards = 0;
+#define FT_OPEN_BY_LOCATION 4
+#define FT4232H_CHANNELS 4
 
-	ftStatus = ft.FT_create_device_info_list(&numDevs);
+struct ftdi_board_location {
+	DWORD base;
+	DWORD channel[FT4232H_CHANNELS];
+	char serial[16];
+	char description[64];
+};
 
-	if (ftStatus != 0)
-	{
-		//printf("number of channel connected through FTDI device found: %d\n",numDevs);
-		return;
-	}
-	if (numDevs > 0)
-	{
-		for (unsigned int i = 0; i < numDevs; i++)
-		{
-			ftStatus = ft.FT_get_device_info_detail(i, &Flags, &Type, &ID, &loc_id, SerialNumber, Description, &ftHandleTemp);
-			if (ftStatus != 0)
-			{
-				return;
-				//printf("Dev %d:\n", i);
-				//printf("  Flags=0x%x\n",Flags);
-				//printf("  Type=0x%x\n",Type);
-				//printf("  ID=0x%x\n",ID);
-				//printf("loc_id=0x%x\n",loc_id);
-				//printf("board[%d] location_id=%x\n",i,loc_id);
-				//printf("  SerialNumber=%s\n",SerialNumber);
-				//printf("  Description=%s\n",Description);
-				//printf("  ftHandle=0x%x\n",ftHandleTemp);
-			}
-			int found = 0;
-			for (int k = 0; k < detected_boards; k++)
-			{
-				if (abs(loc_id - board_table[k][4]) < 4)
-				{
-					found = 1;
-					if (strcmp("A", &Description[strlen(Description) - 1]) == 0) {
-						board_table[k][0] = loc_id;
-						sprintf(location_id_str[k], "%x", loc_id);
-						strncpy(board_serial[k], SerialNumber, strlen(SerialNumber) - 1);
-						board_serial[k][strlen(SerialNumber) - 1] = '\0';
-					}
-					else if (strcmp("B", &Description[strlen(Description) - 1]) == 0)
-						board_table[k][1] = loc_id;
-					else if (strcmp("C", &Description[strlen(Description) - 1]) == 0)
-						board_table[k][2] = loc_id;
-					else if (strcmp("D", &Description[strlen(Description) - 1]) == 0)
-						board_table[k][3] = loc_id;
-					// else
-					// 	printf("detected channel information are not found!\n");
-				}
-			}
-			if (!found)
-			{
-				//printf("new board!\n");
-				board_table[detected_boards][4] = loc_id;
-				if (strcmp("A", &Description[strlen(Description) - 1]) == 0) {
-					board_table[detected_boards][0] = loc_id;
-					sprintf(location_id_str[detected_boards], "%x", loc_id);
-					strncpy(board_serial[detected_boards], SerialNumber, strlen(SerialNumber) - 1);
-					board_serial[detected_boards][strlen(SerialNumber) - 1] = '\0';
-					detected_boards++;
-				}
-				else if (strcmp("B", &Description[strlen(Description) - 1]) == 0) {
-					board_table[detected_boards][0] = loc_id - 1;
-					sprintf(location_id_str[detected_boards], "%x", loc_id - 1);
-					board_table[detected_boards][1] = loc_id;
-					detected_boards++;
-				}
-				else if (strcmp("C", &Description[strlen(Description) - 1]) == 0) {
-					board_table[detected_boards][0] = loc_id - 2;
-					sprintf(location_id_str[detected_boards], "%x", loc_id - 2);
-					board_table[detected_boards][2] = loc_id;
-					detected_boards++;
-				}
-				else if (strcmp("D", &Description[strlen(Description) - 1]) == 0) {
-					board_table[detected_boards][0] = loc_id - 3;
-					sprintf(location_id_str[detected_boards], "%x", loc_id - 3);
-					board_table[detected_boards][3] = loc_id;
-					detected_boards++;
-				} else
-					printf("detected channel information are not found!\n");
-			}
+static int ftdi_locations(struct ftdi_info *fi, struct ftdi_board_location *boards)
+{
+	DWORD count = 0;
+	int num_boards = 0;
+
+	if (fi->FT_create_device_info_list(&count))
+		return -1;
+	for (DWORD i = 0; i < count; i++) {
+		char serial[16] = {0}, description[64] = {0};
+		DWORD flags, type, id, location, base;
+		FT_HANDLE handle;
+		int channel, board;
+		size_t len;
+
+		if (fi->FT_get_device_info_detail(i, &flags, &type, &id, &location,
+						 serial, description, &handle))
+			return -1;
+		if (id != ((FT4232H_VENDOR_ID << 16) | FT4232H_PRODUCT_ID) || !location)
+			continue;
+
+		description[sizeof(description) - 1] = '\0';
+		len = strlen(description);
+		if (!len)
+			continue;
+		channel = description[len - 1] - 'A';
+		if (channel < 0 || channel >= FT4232H_CHANNELS || location <= (DWORD)channel)
+			continue;
+		/* D2XX assigns consecutive locations to the A through D interfaces. */
+		base = location - (DWORD)channel;
+		for (board = 0; board < num_boards; board++) {
+			if (boards[board].base == base)
+				break;
 		}
-		if (mode == LIST_DEVICE_MODE_PRINT)
-			printf("number of boards connected through FTDI device found: %d\n", detected_boards);
-		else
-			*board_num = detected_boards;
-
-		// Read EEPROM product description for each detected board
-		for (int j = 0; j < detected_boards; j++)
-		{
-			EEPROM_DATA ep_data;
-			char temp[64];
-			char desc_buf[64] = { 0 };
-			ep_data.verify1 = 0x00000000;
-			ep_data.verify2 = 0xffffffff;
-			ep_data.ver = 0x4;
-			ep_data.mfr = temp;
-			ep_data.mfrid = temp;
-			ep_data.desc = desc_buf;
-			ep_data.sn = temp;
-
-			FT_HANDLE temp_handle;
-			// Open channel B (most reliable)
-			int status = ft.FT_open_ex((PVOID)board_table[j][1], OPEN_BY_LOCATION, &temp_handle);
-			if (status == 0)
-			{
-				status = ft.FT_EEPROM_read(temp_handle, &ep_data);
-				if (status == 0)
-				{
-					strncpy(board_description[j], desc_buf, sizeof(board_description[j]) - 1);
-					board_description[j][sizeof(board_description[j]) - 1] = '\0';
-				}
-				else
-				{
-					strcpy(board_description[j], "N/A");
-				}
-				ft.FT_close(temp_handle);
-			}
-			else
-			{
-				strcpy(board_description[j], "N/A");
-			}
+		if (board == num_boards) {
+			if (num_boards == MAX_NUMBER_OF_USB_DEVICES)
+				return -1;
+			boards[num_boards++].base = base;
 		}
-
-		for (int j = 0; j < detected_boards; j++)
-		{
-			if (mode == LIST_DEVICE_MODE_PRINT)
-				printf("board[%d] location_id=%s serial_no: %s product Desc: %s\n", j, location_id_str[j],
-					board_serial[j][0] == '\0' ? "N/A" : board_serial[j],
-					board_description[j][0] == '\0' ? "N/A" : board_description[j]);
-			else
-				strcpy(location_str[j], location_id_str[j]);
-			//printf("id: %s\n", location_id_str[j]);
-			//printf("A: %x\n", board_table[j][0]);
-			//printf("B: %x\n", board_table[j][1]);
-			//printf("C: %x\n", board_table[j][2]);
-			//printf("D: %x\n", board_table[j][3]);
-			//printf("X: %x\n", board_table[j][4]);
+		boards[board].channel[channel] = location;
+		if (!boards[board].description[0]) {
+			/* Drop the interface suffix from the display strings. */
+			description[len - 1] = '\0';
+			if (len > 1 && description[len - 2] == ' ')
+				description[len - 2] = '\0';
+			serial[sizeof(serial) - 1] = '\0';
+			len = strlen(serial);
+			if (len && serial[len - 1] == 'A' + channel)
+				serial[len - 1] = '\0';
+			strcpy(boards[board].serial, serial);
+			strcpy(boards[board].description, description);
 		}
 	}
-	return;
+	return num_boards;
+}
 #else
-	int ret, i;
-	struct ftdi_context* ftdi;
-	struct ftdi_device_list* devlist, * curdev;
+static int ftdi_location_id(libusb_device *device, char *id, size_t size)
+{
+	uint8_t ports[MAX_USB_LAYERS];
+	int depth = libusb_get_port_numbers(device, ports, sizeof(ports));
+	int n;
+	size_t offset;
 
-	if ((ftdi = ftdi_new()) == 0)
-	{
-		fprintf(stderr, "ftdi_new failed\n");
-		//return -1;
+	if (depth < 1 || depth > MAX_USB_LAYERS)
+		return -1;
+	n = snprintf(id, size, "%u", (unsigned int)libusb_get_bus_number(device));
+	if (n < 0 || (size_t)n >= size)
+		return -1;
+	offset = (size_t)n;
+	for (int i = 0; i < depth; i++) {
+		n = snprintf(id + offset, size - offset, "%c%u", i ? '.' : '-',
+			     (unsigned int)ports[i]);
+		if (n < 0 || (size_t)n >= size - offset)
+			return -1;
+		offset += n;
 	}
+	return 0;
+}
+#endif
 
-	if ((ret = ftdi_usb_find_all(ftdi, &devlist, 0, 0)) < 0)
-	{
-		fprintf(stderr, "ftdi_usb_find_all failed: %d (%s)\n", ret, ftdi_get_error_string(ftdi));
-		goto do_deinit;
+int ft_list_devices(char ids[][MAX_LOCATION_ID_LENGTH], int *board_num, int mode)
+{
+	*board_num = 0;
+#ifdef _WIN32
+	struct ftdi_info fi = {0};
+	struct ftdi_board_location boards[MAX_NUMBER_OF_USB_DEVICES] = {0};
+	int count;
+
+	if (ft_init(&fi))
+		return -1;
+	count = ftdi_locations(&fi, boards);
+	if (count < 0) {
+		fprintf(stderr, "Could not enumerate FTDI boards\n");
+		return -1;
 	}
-
 	if (mode == LIST_DEVICE_MODE_PRINT)
-		printf("number of boards connected through FTDI device found: %d\n", ret);
-	else
-		*board_num = ret;
+		printf("number of boards connected through FTDI device found: %d\n", count);
+	for (int i = 0; i < count; i++) {
+		char id[MAX_LOCATION_ID_LENGTH];
 
-	char location_id[MAX_NUMBER_OF_USB_DEVICES][MAX_LOCATION_ID_LENGTH];
-	memset(location_id, 0, sizeof(location_id));
-	char serial[33];
-	char product[128];
+		snprintf(id, sizeof(id), "%lx", (unsigned long)boards[i].base);
+		if (mode == LIST_DEVICE_MODE_PRINT)
+			printf("board[%d] location_id=%s serial_no: %s product Desc: %s\n", i, id,
+			       boards[i].serial[0] ? boards[i].serial : "N/A",
+			       boards[i].description[0] ? boards[i].description : "N/A");
+		else
+			strcpy(ids[i], id);
+	}
+	*board_num = count;
+	return 0;
+#else
+	struct ftdi_context *ftdi = ftdi_new();
+	struct ftdi_device_list *list = NULL;
+	int count, i = 0, status = -1;
 
-	i = 0;
-	for (curdev = devlist; curdev != NULL; i++)
-	{
-		int max_layers = 8;
-		uint8_t port_number[8];
-		for (int j = 0; j < max_layers; j++)
-		{
-			port_number[j] = 0;
-		}
+	if (!ftdi)
+		return -1;
+	count = ftdi_usb_find_all(ftdi, &list, FT4232H_VENDOR_ID, FT4232H_PRODUCT_ID);
+	if (count < 0 || count > MAX_NUMBER_OF_USB_DEVICES) {
+		fprintf(stderr, "Could not enumerate FTDI boards: %d\n", count);
+		goto out;
+	}
+	if (mode == LIST_DEVICE_MODE_PRINT)
+		printf("number of boards connected through FTDI device found: %d\n", count);
+	for (struct ftdi_device_list *dev = list; dev; dev = dev->next, i++) {
+		char id[MAX_LOCATION_ID_LENGTH];
 
-		int number_of_usb_device = libusb_get_port_numbers(curdev->dev, port_number, sizeof(port_number));
+		if (i >= count || ftdi_location_id(dev->dev, id, sizeof(id)))
+			goto out;
+		if (mode == LIST_DEVICE_MODE_PRINT) {
+			char serial[33] = {0}, product[128] = {0};
 
-		int bus = libusb_get_bus_number(curdev->dev);
-		char busstr[5];
-		sprintf(busstr, "%d", bus);
-		strcat(location_id[i], busstr);
-		strcat(location_id[i], "-");
-
-		for (int j = 0; j < number_of_usb_device; j++)
-		{
-			char numstr[4];
-			sprintf(numstr, "%d", port_number[j]);
-			strcat(location_id[i], numstr);
-			if ((j + 1) < number_of_usb_device)
-			{
-				strcat(location_id[i], ".");
-			}
-		}
-
-		memset(serial, 0, sizeof(serial));
-		memset(product, 0, sizeof(product));
-
-		// Read USB string descriptors without claiming the device or detaching the kernel driver.
-		struct ftdi_context* temp_ftdi = ftdi_new();
-		if (temp_ftdi) {
-			int ret = ftdi_usb_get_strings(temp_ftdi, curdev->dev,
-				NULL, 0,
-				product, sizeof(product) - 1,
-				serial, sizeof(serial) - 1);
-			if (ret < 0)
-			{
+			if (ftdi_usb_get_strings(ftdi, dev->dev, NULL, 0, product,
+						 sizeof(product) - 1, serial, sizeof(serial) - 1) < 0) {
 				serial[0] = '\0';
 				product[0] = '\0';
 			}
-			ftdi_free(temp_ftdi);
+			printf("board[%d] location_id=%s serial_no: %s product Desc: %s\n", i, id,
+			       serial[0] ? serial : "N/A", product[0] ? product : "N/A");
+		} else {
+			strcpy(ids[i], id);
 		}
-
-		if (mode == LIST_DEVICE_MODE_PRINT)
-			printf("board[%d] location_id=%s serial_no: %s product Desc: %s\n", i, location_id[i],
-				serial[0] == '\0' ? "N/A" : serial,
-				product[0] == '\0' ? "N/A" : product);
-		else
-			strcpy(location_str[i], location_id[i]);
-
-		/*
-		if ((ret = ftdi_usb_get_strings(ftdi, curdev->dev, manufacturer, 128, description, 128, NULL, 0)) < 0)
-		{
-			fprintf(stderr, "ftdi_usb_get_strings failed: %d (%s)\n", ret, ftdi_get_error_string(ftdi));
-			retval = -1;
-			goto done;
-		}
-		printf("Manufacturer: %s, Description: %s\n\n", manufacturer, description);
-		*/
-		curdev = curdev->next;
 	}
-	ftdi_list_free(&devlist);
-do_deinit:
+	*board_num = i;
+	status = 0;
+
+out:
+	ftdi_list_free(&list);
 	ftdi_free(ftdi);
-
-	return;
+	return status;
 #endif
-
 }
 
-int ft_read_pins(struct ftdi_info* ftdi, unsigned char* pins)
+int ft_read_pins(struct ftdi_info *ftdi, unsigned char *pins)
 {
 #ifdef _WIN32
 	return ftdi->FT_get_bitmode(ftdi->ftdi, pins);
@@ -552,213 +385,83 @@ int ft_read_pins(struct ftdi_info* ftdi, unsigned char* pins)
 #endif
 }
 
-int ft_open_channel_by_id(struct ftdi_info* fi, int channel, char* id)
+int ft_open_channel_by_id(struct ftdi_info *fi, int channel, const char *id)
 {
+	if (channel < 1 || channel > 4 || fi->isinit)
+		return -1;
 #ifdef _WIN32
-	struct ftdi_info ft;
-	ft_init(&ft);
-	int ftStatus;
-	FT_HANDLE ftHandleTemp;
-	DWORD numDevs;
-	DWORD Flags;
-	DWORD ID;
-	DWORD Type;
-	DWORD loc_id;
-	char SerialNumber[16];
-	char Description[64]; // create the device information list
-	INT64 board_table[MAX_NUMBER_OF_USB_DEVICES][5]; //used for recording the location id of the board
-	char location_id_str[MAX_NUMBER_OF_USB_DEVICES][MAX_LOCATION_ID_LENGTH];
-	int detected_boards = 0;
+	struct ftdi_board_location boards[MAX_NUMBER_OF_USB_DEVICES] = {0};
+	int count = ftdi_locations(fi, boards);
 
-	memset(board_table, -1, sizeof(board_table));
-	memset(location_id_str, 0, sizeof(location_id_str));
-
-	ftStatus = ft.FT_create_device_info_list(&numDevs);
-
-	if (ftStatus != 0)
-	{
-		printf("failed to obtain device info list\n");
+	if (count < 1)
+		return -1;
+	if (!id && count != 1) {
+		fprintf(stderr, "Multiple FTDI boards found; specify -id= or use -auto.\n");
+		return -1;
 	}
-	if (numDevs > 0)
-	{
-		for (unsigned int i = 0; i < numDevs; i++)
-		{
-			ftStatus = ft.FT_get_device_info_detail(i, &Flags, &Type, &ID, &loc_id, SerialNumber, Description, &ftHandleTemp);
-			if (ftStatus != 0)
-			{
-				printf("fail to get device information\n");
-				return -1;
-			}
-			int found = 0;
-			for (int k = 0; k < detected_boards; k++)
-			{
-				if (abs(loc_id - (int)board_table[k][4]) < 4)
-				{
-					found = 1;
-					if (strcmp("A", &Description[strlen(Description) - 1]) == 0) {
-						board_table[k][0] = loc_id;
-						sprintf(location_id_str[k], "%x", loc_id);
-					}
-					else if (strcmp("B", &Description[strlen(Description) - 1]) == 0)
-						board_table[k][1] = loc_id;
-					else if (strcmp("C", &Description[strlen(Description) - 1]) == 0)
-						board_table[k][2] = loc_id;
-					else if (strcmp("D", &Description[strlen(Description) - 1]) == 0)
-						board_table[k][3] = loc_id;
-					else
-						printf("detected channel information are not found!\n");
-				}
-			}
-			if (!found)
-			{
-				board_table[detected_boards][4] = loc_id - ( i % 4 );
-				if (strcmp("A", &Description[strlen(Description) - 1]) == 0)
-				{
-					sprintf(location_id_str[detected_boards], "%x", loc_id);
-					board_table[detected_boards][0] = loc_id;
-				}
-				else if (strcmp("B", &Description[strlen(Description) - 1]) == 0) //bus B should be always found
-				{
-					sprintf(location_id_str[detected_boards], "%x", loc_id - 1);
-					board_table[detected_boards][1] = loc_id;
-				}
-				else if (strcmp("C", &Description[strlen(Description) - 1]) == 0)
-					board_table[detected_boards][2] = loc_id;
-				else if (strcmp("D", &Description[strlen(Description) - 1]) == 0)
-					board_table[detected_boards][3] = loc_id;
-				else
-				{
-					printf("detected channel information are not found!\n");
-					continue;
-				}
-				detected_boards++;
-			}
-		}
-	}
+	for (int i = 0; i < count; i++) {
+		FT_HANDLE handle;
+		char location[MAX_LOCATION_ID_LENGTH];
+		DWORD port = boards[i].channel[channel - 1];
+		int status;
 
-	//check board_table bus A values if is -1.
-	for (int a = 0; a < detected_boards; a++)
-	{
-		for (int b = 0; b < 4; b++)
-		{
-			if (board_table[a][b] == -1)
-			{
-				if (b == 0 && board_table[a][b + 1] != -1)
-					board_table[a][b] = board_table[a][b + 1] - 1;
-			}
-		}
-	}
-
-	for (int j = 0; j < detected_boards; j++)
-	{
-		if (strcmp(location_id_str[j], id) == 0)
-		{
-			int status;
-			//printf("opening channel %d",channel);
-
-			if (channel == 0)
-				status = fi->FT_open_ex((PVOID)board_table[j][0], OPEN_BY_LOCATION, &fi->ftdi);
-			else if (channel == 1)
-				status = fi->FT_open_ex((PVOID)board_table[j][0], OPEN_BY_LOCATION, &fi->ftdi);
-			else if (channel == 2)
-				status = fi->FT_open_ex((PVOID)board_table[j][1], OPEN_BY_LOCATION, &fi->ftdi);
-			else if (channel == 3)
-				status = fi->FT_open_ex((PVOID)board_table[j][2], OPEN_BY_LOCATION, &fi->ftdi);
-			else if (channel == 4)
-				status = fi->FT_open_ex((PVOID)board_table[j][3], OPEN_BY_LOCATION, &fi->ftdi);
-			else
-			{
-				status = -1;
-				printf("open channel can only range from 0 to 4\n");
-			}
-
-			if (!status) {
-				fi->FT_set_timeouts(fi->ftdi, 300, 300);
-				fi->isinit = 1;
-			}
+		snprintf(location, sizeof(location), "%lx", (unsigned long)boards[i].base);
+		if (id && strcmp(id, location))
+			continue;
+		if (!port)
+			return -1;
+		status = fi->FT_open_ex((PVOID)(uintptr_t)port, FT_OPEN_BY_LOCATION, &handle);
+		if (status)
+			return status;
+		status = fi->FT_set_timeouts(handle, 300, 300);
+		if (status) {
+			fi->FT_close(handle);
 			return status;
 		}
-	}
-
-	printf("entered location id can not be found\n");
-	return -1;
-
-#else
-
-	int number_of_ftdi, i;
-	fi->ftdi = ftdi_new();
-
-	struct ftdi_device_list* devlist, * curdev;
-	if (fi->ftdi == NULL)
-	{
-		printf("ftdi_new failed!\n");
-		return -1;
-	}
-
-	if ((number_of_ftdi = ftdi_usb_find_all(fi->ftdi, &devlist, 0, 0)) < 0)
-	{
-		printf("ftdi_usb_find_all failed!\n");
-		return -1;
-	}
-
-	if (number_of_ftdi == 0)
-	{
-		printf("no ftdi device found! please make sure the device is connnected to the computer\n");
-		ftdi_free(fi->ftdi);
-		ftdi_list_free(&devlist);
-		return -1;
-	}
-	char location_id[MAX_NUMBER_OF_USB_DEVICES][MAX_LOCATION_ID_LENGTH];
-	memset(location_id, 0, sizeof(location_id));
-
-	i = 0;
-	int found = 0;
-	for (curdev = devlist; curdev != NULL; i++)
-	{
-		uint8_t port_number[MAX_USB_LAYERS];
-		int path_length = libusb_get_port_numbers(curdev->dev, port_number, sizeof(port_number));
-
-		int bus = libusb_get_bus_number(curdev->dev);
-		char busstr[5];
-		sprintf(busstr, "%d", bus);
-		strcat(location_id[i], busstr);
-		strcat(location_id[i], "-");
-
-		for (int j = 0; j < path_length; j++)
-		{
-			char numstr[4];
-			sprintf(numstr, "%d", port_number[j]);
-			strcat(location_id[i], numstr);
-			if ((j + 1) < path_length)
-			{
-				strcat(location_id[i], ".");
-			}
-		}
-		if (id == NULL || strcmp(location_id[i], id) == 0)
-		{
-			// printf("found device specified\n");
-			found = 1;
-			ftdi_set_interface(fi->ftdi, channel);
-			ftdi_usb_open_dev(fi->ftdi, curdev->dev);
-			break;
-		}
-
-		curdev = curdev->next;
-	}
-
-	ftdi_list_free(&devlist);
-
-	if (!found) {
-		printf("entered location id not found\n");
-		ftdi_free(fi->ftdi);
-
-		return -1;
-	}
-	else {
+		fi->ftdi = handle;
 		fi->isinit = 1;
 		return 0;
 	}
+	return -1;
+#else
+	struct ftdi_context *ftdi = ftdi_new();
+	struct ftdi_device_list *list = NULL;
+	int count, status = -1;
 
+	if (!ftdi)
+		return -1;
+	count = ftdi_usb_find_all(ftdi, &list, FT4232H_VENDOR_ID, FT4232H_PRODUCT_ID);
+	if (count < 1)
+		goto out;
+	if (!id && count != 1) {
+		fprintf(stderr, "Multiple FTDI boards found; specify -id= or use -auto.\n");
+		goto out;
+	}
+	for (struct ftdi_device_list *dev = list; dev; dev = dev->next) {
+		char location[MAX_LOCATION_ID_LENGTH];
+
+		if (ftdi_location_id(dev->dev, location, sizeof(location)))
+			goto out;
+		if (id && strcmp(id, location))
+			continue;
+#ifdef __linux__
+		ftdi->module_detach_mode = AUTO_DETACH_REATACH_SIO_MODULE;
+#endif
+		if (ftdi_set_interface(ftdi, channel) || ftdi_usb_open_dev(ftdi, dev->dev)) {
+			fprintf(stderr, "FTDI %s: %s\n", location, ftdi_get_error_string(ftdi));
+			goto out;
+		}
+		fi->ftdi = ftdi;
+		fi->isinit = 1;
+		status = 0;
+		break;
+	}
+
+out:
+	ftdi_list_free(&list);
+	if (status)
+		ftdi_free(ftdi);
+	return status;
 #endif
 }
 

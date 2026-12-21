@@ -172,12 +172,13 @@ void test_ft4232h_i2c_remove_all(int enable_handler)
 	(void)enable_handler;
 }
 
-void test_ft_list_devices(char ids[][MAX_LOCATION_ID_LENGTH], int *count, int mode)
+int test_ft_list_devices(char ids[][MAX_LOCATION_ID_LENGTH], int *count, int mode)
 {
 	assert(mode == LIST_DEVICE_MODE_OUTPUT);
 	*count = mock_id_count;
 	for (int i = 0; i < *count; i++)
 		strcpy(ids[i], mock_ids[i]);
+	return 0;
 }
 
 int test_bcu_eeprom_checkboard(struct eeprom_device *device,
@@ -677,6 +678,7 @@ static void test_sample_capture(void)
 }
 
 void test_i2c_transactions(void);
+void test_port_open(void);
 
 int main(void)
 {
@@ -696,6 +698,7 @@ int main(void)
 	test_sample_plan_on_all_boards();
 	test_sample_capture();
 	test_i2c_transactions();
+	test_port_open();
 	puts("All regression tests passed.");
 	return 0;
 }

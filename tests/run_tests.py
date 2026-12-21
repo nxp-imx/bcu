@@ -12,7 +12,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = [
-    "tests/test_bcu.c", "tests/test_i2c.c", "port.c", "board.c", "board_data.c", "bcu_parser.c",
+    "tests/test_bcu.c", "tests/test_i2c.c", "tests/test_port.c", "board.c", "board_data.c", "bcu_parser.c",
     "bcu_yaml.c", "bcu_ftdi_eeprom.c",
 ]
 
