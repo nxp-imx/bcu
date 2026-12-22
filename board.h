@@ -105,6 +105,7 @@ struct board_info {
 	unsigned int reset_time_ms;
 	struct gpio_state_on_exit* gpio_on_exit;
 	struct board_power_group *config_power_groups; /* owned user configuration */
+	int use_default_show_ids;
 };
 
 extern struct board_info *board_list;
@@ -123,6 +124,7 @@ int get_path(char* path, char* item_name, struct board_info* board);
 int set_path(char* path, char* item_name, struct board_info* board);
 /*get the item location by item_name*/
 int get_item_location(char* item_name, struct board_info* board);
+int get_power_show_id(const struct board_info *board, int index);
 int get_power_index_by_showid(int showid, struct board_info* board);
 /*get the length of the longest power-related variable name*/
 int get_max_power_name_length(struct board_info* board);

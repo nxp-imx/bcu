@@ -1571,6 +1571,42 @@ static void test_val_board_11_config(void)
 	assert(board->mappings[0].initinfo == 0 && board->mappings[4].initinfo == 0);
 }
 
+static void test_config_missing_board(void)
+{
+	struct options_setting options = {0};
+	struct board_info *selected = get_board("imx93evk11b1");
+	struct board_info *sibling = get_board("imx91evk11");
+	struct sample_core core = {.board = selected};
+	char path[MAX_PATH_LENGTH];
+	FILE *file;
+	int rails = 0;
+
+	assert(selected && sibling && selected->mappings == sibling->mappings);
+	assert(get_yaml_file_path(path, sizeof(path)) == 0);
+	file = fopen(path, "w");
+	assert(file);
+	fputs("config_version: " GIT_VERSION "\nboardname: imx91evk11\nmappings: []\n", file);
+	assert(fclose(file) == 0);
+	assert(readConf(selected->name, &options) == 0);
+	sample_build_show_order(&core);
+	for (int index = 0; selected->mappings[index].name; index++) {
+		if (selected->mappings[index].type != power)
+			continue;
+		assert(lookup_power_index(core.showid_index, index + 1) == index);
+		assert(get_power_show_id(sibling, index) == 0);
+		rails++;
+	}
+	assert(rails && core.num_dump_rails == rails);
+	file = fopen(path, "w");
+	assert(file);
+	fprintf(file, "config_version: %s\nboardname: %s\nmappings:\n"
+		"    - %s: { show_id: 0 }\n", GIT_VERSION, selected->name, selected->mappings[0].name);
+	assert(fclose(file) == 0);
+	assert(readConf(selected->name, &options) == 0);
+	sample_build_show_order(&core);
+	assert(!selected->use_default_show_ids && !core.num_dump_rails);
+}
+
 static void test_config_validation(void)
 {
 	static const char *const invalid[] = {
@@ -2305,6 +2341,7 @@ int main(void)
 	test_version_compare();
 	test_board_table();
 	test_val_board_11_config();
+	test_config_missing_board();
 	test_config_validation();
 	test_rail_range();
 	test_rail_stats();

@@ -1336,7 +1336,7 @@ static void build_power_index_table(struct board_info *board, int *table)
 	for (i = 0; i < MAX_SHOW_ID; i++)
 		table[i] = -1;
 	for (i = 0; i < MAX_NUMBER_OF_MAPPING && board->mappings[i].name != NULL; i++) {
-		unsigned int showid = board->mappings[i].initinfo;
+		unsigned int showid = get_power_show_id(board, i);
 
 		if (board->mappings[i].type == power && table[showid] == -1)
 			table[showid] = i;
@@ -1950,7 +1950,7 @@ static int sample_build_plan(struct sample_core *core)
 		group = leaf && leaf != mapping->path && strncmp(leaf, "/pac1934{", 9) == 0 ?
 			extract_parameter_value(leaf + 1, "group") : -1;
 		if (group < 1 || group > MAX_NUMBER_OF_POWER) {
-			if (!mapping->initinfo) {
+			if (!get_power_show_id(board, i)) {
 				continue;
 			}
 			printf("monitor: invalid PAC1934 group for rail %s\n", mapping->name);
@@ -1969,7 +1969,7 @@ static int sample_build_plan(struct sample_core *core)
 			   strncmp(first->path, route.path, route.bus_len) != 0) {
 			groups[group - 1].ambiguous = 1;
 		}
-		if (!mapping->initinfo) {
+		if (!get_power_show_id(board, i)) {
 			continue;
 		}
 		rail = &core->rails[i];
@@ -2085,7 +2085,7 @@ static void sample_build_range_groups(struct sample_core *core)
 	for (struct mapping *m = core->board->mappings; m->name; m++) {
 		static const char *const prefixes[] = {"SR_", "SRD_"};
 
-		if (m->type != power || m->initinfo)
+		if (m->type != power || get_power_show_id(core->board, m - core->board->mappings))
 			continue;
 		for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
 			char name[MAX_MAPPING_NAME_LENGTH + 4];
@@ -2113,7 +2113,7 @@ static int sample_sync_ranges(struct sample_core *core, int initial)
 
 		if (rail->sr_gpio[0] >= 0) {
 			if (initial && core->setting->rangefixed == 1) {
-				int level = mappings[i].initinfo & 3;
+				int level = get_power_show_id(core->board, i) & 3;
 
 				if (level < 2) {
 					if (set_gpiod(sample_select_path(core, mappings[rail->sr_gpio[0]].path), level)) {
@@ -2933,7 +2933,7 @@ static int monitor_render_tables(struct output_buffer *frame, const struct sampl
 		const struct rail_stats *stats = &core->stats[k];
 		const struct mapping *mapping = &core->board->mappings[k];
 		int micro = (core->range_level[k] & 0x0f) == RAIL_RANGE_UA;
-		char key = core->sr_level[k] < 0 ? ' ' : monitor_range_key(mapping->initinfo);
+		char key = core->sr_level[k] < 0 ? ' ' : monitor_range_key(get_power_show_id(core->board, k));
 		const double values[MONITOR_METRICS][MONITOR_FULL_STATS] = {
 			{core->vnow[k], stats->vavg, stats->vmax, stats->vmin},
 			{core->cnow[k], stats->cavg, stats->cmax, stats->cmin},

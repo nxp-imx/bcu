@@ -172,12 +172,17 @@ int set_path(char* path, char* item_name, struct board_info* board)
 	return 0;
 }
 
+int get_power_show_id(const struct board_info *board, int index)
+{
+	return board->use_default_show_ids ? index + 1 : board->mappings[index].initinfo;
+}
+
 int get_power_index_by_showid(int showid, struct board_info* board)
 {
 	int i = 0;
 	while (board->mappings[i].name != NULL)
 	{
-		if (board->mappings[i].type == power && board->mappings[i].initinfo == showid)
+		if (board->mappings[i].type == power && get_power_show_id(board, i) == showid)
 		{
 			return i;
 		}

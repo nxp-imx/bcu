@@ -640,8 +640,15 @@ int readConf(char *boardname, struct options_setting *setting)
 	else
 		status = parse_config(&config, &doc, boardname);
 	yaml_document_delete(&trailing);
-	if (!status)
+	if (!status) {
+		struct board_info *board = config.board;
+
+		if (!board && boardname[0])
+			board = get_board(boardname);
+		if (board)
+			board->use_default_show_ids = !config.board;
 		apply_config(&config, setting);
+	}
 	free_config(&config);
 delete_doc:
 	yaml_document_delete(&doc);
