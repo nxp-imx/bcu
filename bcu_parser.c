@@ -1154,11 +1154,12 @@ void groups_init(struct group* groups, int num)
 {
 	for (int i = 0; i < num; i++)
 	{
-		groups[i].min = 99999;
+		groups[i].min = 0;
 		groups[i].max = 0;
 		groups[i].sum = 0;
 		groups[i].avg = 0;
 		groups[i].avg_data_size = 0;
+		groups[i].extrema_valid = 0;
 	}
 }
 

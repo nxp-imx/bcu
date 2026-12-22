@@ -98,6 +98,7 @@ struct group {
 	double min;
 	double avg;
 	int avg_data_size;
+	int extrema_valid;
 	int member_index[MAX_NUMBER_OF_POWER];
 	char member_list[MAX_MAPPING_NAME_LENGTH * MAX_NUMBER_OF_POWER];
 	int num_of_members;

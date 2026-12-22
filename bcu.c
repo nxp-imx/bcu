@@ -1704,6 +1704,7 @@ struct rail_stats {
 	double cmin, cmax, cavg;
 	double pmin, pmax, pavg;
 	double data_size;
+	bool extrema_valid;
 };
 
 struct sample_channel {
@@ -1783,9 +1784,6 @@ struct sample_core {
 static void rail_stats_init(struct rail_stats *stats)
 {
 	memset(stats, 0, sizeof(*stats));
-	stats->vmin = 99999;
-	stats->cmin = 99999;
-	stats->pmin = 99999;
 }
 
 enum rail_range {
@@ -1838,12 +1836,19 @@ static void rail_stats_update(struct rail_stats *stats, double voltage,
 	stats->pmax *= scale;
 	stats->pavg *= scale;
 
-	stats->vmin = (voltage < stats->vmin) ? voltage : stats->vmin;
-	stats->cmin = (current < stats->cmin) ? current : stats->cmin;
-	stats->pmin = (power < stats->pmin) ? power : stats->pmin;
-	stats->vmax = (voltage > stats->vmax) ? voltage : stats->vmax;
-	stats->cmax = (current > stats->cmax) ? current : stats->cmax;
-	stats->pmax = (power > stats->pmax) ? power : stats->pmax;
+	if (!stats->extrema_valid) {
+		stats->vmin = stats->vmax = voltage;
+		stats->cmin = stats->cmax = current;
+		stats->pmin = stats->pmax = power;
+		stats->extrema_valid = true;
+	} else {
+		stats->vmin = (voltage < stats->vmin) ? voltage : stats->vmin;
+		stats->cmin = (current < stats->cmin) ? current : stats->cmin;
+		stats->pmin = (power < stats->pmin) ? power : stats->pmin;
+		stats->vmax = (voltage > stats->vmax) ? voltage : stats->vmax;
+		stats->cmax = (current > stats->cmax) ? current : stats->cmax;
+		stats->pmax = (power > stats->pmax) ? power : stats->pmax;
+	}
 	stats->vavg = (stats->data_size * stats->vavg + voltage) /
 		      (double)(stats->data_size + 1);
 	stats->pavg = (stats->data_size * stats->pavg + power) /
@@ -2433,6 +2438,18 @@ static int sample_autorange(struct sample_core *core)
 	return 0;
 }
 
+static void group_stats_update(struct group *group, double power)
+{
+	group->sum = power;
+	if (!group->extrema_valid || power > group->max)
+		group->max = power;
+	if (!group->extrema_valid || power < group->min)
+		group->min = power;
+	group->extrema_valid = 1;
+	group->avg = (group->avg_data_size * group->avg + power) / (group->avg_data_size + 1);
+	group->avg_data_size++;
+}
+
 static int sample_core_read(struct sample_core *core)
 {
 	struct options_setting *setting = core->setting;
@@ -2514,19 +2531,13 @@ static int sample_core_read(struct sample_core *core)
 		core->pavg_server_data_size[i] += 1;
 	}
 
-	for (int k = 0; k < core->num_of_groups; k++) {
-		core->groups[k].sum = 0;
-		for (int member = 0; member < core->groups[k].num_of_members; member++)
-			core->groups[k].sum += core->pnow_fwrite[core->groups[k].member_index[member]];
-		core->groups[k].max = (core->groups[k].sum > core->groups[k].max) ?
-				      core->groups[k].sum : core->groups[k].max;
-		core->groups[k].min = (core->groups[k].sum < core->groups[k].min) ?
-				      core->groups[k].sum : core->groups[k].min;
-		core->groups[k].avg =
-			(core->groups[k].avg_data_size * core->groups[k].avg +
-			 core->groups[k].sum) /
-			(core->groups[k].avg_data_size + 1);
-		core->groups[k].avg_data_size++;
+	for (int index = 0; index < core->num_of_groups; index++) {
+		struct group *group = &core->groups[index];
+		double sum = 0;
+
+		for (int member = 0; member < group->num_of_members; member++)
+			sum += core->pnow_fwrite[group->member_index[member]];
+		group_stats_update(group, sum);
 	}
 
 	return 0;
@@ -2709,9 +2720,10 @@ static void reset_sample_statistics(struct sample_core *core, int scope)
 			stats->data_size = 0;
 		}
 		if (scope & RESET_SAMPLE_MINMAX) {
-			stats->cmin = 99999;
-			stats->vmin = 99999;
-			stats->pmin = 99999;
+			stats->extrema_valid = false;
+			stats->cmin = 0;
+			stats->vmin = 0;
+			stats->pmin = 0;
 			stats->cmax = 0;
 			stats->vmax = 0;
 			stats->pmax = 0;
@@ -2725,8 +2737,9 @@ static void reset_sample_statistics(struct sample_core *core, int scope)
 			group->avg_data_size = 0;
 		}
 		if (scope & RESET_SAMPLE_MINMAX) {
+			group->extrema_valid = 0;
 			group->max = 0;
-			group->min = 99999;
+			group->min = 0;
 		}
 	}
 }

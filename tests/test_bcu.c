@@ -1805,6 +1805,32 @@ static void test_rail_stats(void)
 	assert(close_enough(stats.pavg, stats.cavg * stats.vavg));
 }
 
+static void test_sample_extrema_reset(void)
+{
+	struct sample_core core = {.active_rails = {0}, .num_active_rails = 1, .num_of_groups = 1};
+	struct rail_stats *stats = &core.stats[0];
+	struct group *group = &core.groups[0];
+
+	rail_stats_init(stats);
+	groups_init(group, 1);
+	rail_stats_update(stats, 2, -200000, -400000, RAIL_RANGE_UA, 0);
+	group_stats_update(group, -400);
+	assert(stats->cmin == -200000 && stats->cmax == -200000 && stats->pmax == -400000);
+	assert(group->min == -400 && group->max == -400);
+	reset_sample_statistics(&core, RESET_SAMPLE_AVG);
+	rail_stats_update(stats, 2, -300000, -600000, 0x11, 0);
+	group_stats_update(group, -600);
+	assert(stats->data_size == 1 && stats->cavg == -300000 && stats->cmax == -200000);
+	assert(group->avg_data_size == 1 && group->avg == -600 && group->max == -400);
+	reset_sample_statistics(&core, RESET_SAMPLE_MINMAX);
+	rail_stats_update(stats, 2, 200000, 400000, 0x11, 0);
+	group_stats_update(group, 400000);
+	assert(stats->data_size == 2 && stats->cavg == -50000);
+	assert(stats->cmin == 200000 && stats->pmin == 400000 && stats->cmax == 200000);
+	assert(group->avg_data_size == 2 && group->avg == 199700);
+	assert(group->min == 400000 && group->max == 400000);
+}
+
 static void test_sample_plan_on_all_boards(void)
 {
 	struct options_setting setting = {0};
@@ -2377,6 +2403,7 @@ int main(void)
 	test_config_validation();
 	test_rail_range();
 	test_rail_stats();
+	test_sample_extrema_reset();
 	test_sample_plan_on_all_boards();
 	test_sample_alternate_group_validation();
 	test_sample_csv();
