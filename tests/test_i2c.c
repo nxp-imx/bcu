@@ -12,6 +12,7 @@
 #define ft_close test_ft_close
 #define ft_set_bitmode test_ft_set_bitmode
 #define ft_read_pins test_ft_read_pins
+#define msleep test_i2c_msleep
 #include "../chip.c"
 #undef ft_write
 #undef ft_read
@@ -22,6 +23,7 @@
 #undef ft_close
 #undef ft_set_bitmode
 #undef ft_read_pins
+#undef msleep
 
 enum { PAC_ADDR = 0x10, PIN_DIRECTIONS = 0xa0, PIN_VALUES = 0x80, RETRIED = -1 };
 static const unsigned char sample[] = {
@@ -30,10 +32,16 @@ static const unsigned char sample[] = {
 };
 static struct ftdi_info mock_ftdi;
 static int opens, closes, fail_open;
+static int sleep_ms;
 static struct {
 	int enabled, bitmode_status, pins_status, short_write, writes, reads;
 	unsigned char last_write;
 } control;
+
+void test_i2c_msleep(int duration)
+{
+	sleep_ms += duration;
+}
 
 int test_ft_set_bitmode(struct ftdi_info *fi, int mask, int mode)
 {
@@ -145,6 +153,53 @@ static void test_sensor_device_headers(void)
 	assert(temp && !temp->device.parent && !temp->device.child && !temp->device.free);
 	free_device_linkedlist_backward(&ptc->device);
 	free_device_linkedlist_forward(&temp->device);
+}
+
+struct mock_pct2075_bus {
+	struct i2c_device device;
+	unsigned char conf;
+	int calls, fail_at;
+};
+
+static int mock_pct2075_transfer(void *bus, int addr, const unsigned char *tx,
+				 int tx_len, unsigned char *rx, int rx_len)
+{
+	struct mock_pct2075_bus *mock = bus;
+
+	assert(addr == 0x48 && tx[0] == 0x01);
+	if (++mock->calls == mock->fail_at)
+		return -1;
+	if (rx_len) {
+		assert(tx_len == 1 && rx_len == 1);
+		*rx = mock->conf;
+	} else {
+		assert(tx_len == 2);
+		mock->conf = tx[1];
+	}
+	return 0;
+}
+
+static void test_pct2075_shutdown(void)
+{
+	struct mock_pct2075_bus bus = {.device.i2c_transfer = mock_pct2075_transfer, .conf = 0x1d};
+	struct temp_device *temp = pct2075_create("pct2075{addr=0x48}", &bus.device);
+
+	assert(temp);
+	sleep_ms = 0;
+	for (int fail_at = 1; fail_at <= 2; fail_at++) {
+		bus.calls = 0;
+		bus.fail_at = fail_at;
+		assert(temp->temp_enable(temp, 1) == -1);
+		assert(bus.calls == fail_at && bus.conf == 0x1d && !sleep_ms);
+	}
+	bus.calls = bus.fail_at = 0;
+	assert(!temp->temp_enable(temp, 1));
+	assert(bus.calls == 2 && bus.conf == 0x1c && sleep_ms == 100);
+	assert(!temp->temp_enable(temp, 1));
+	assert(bus.calls == 3 && bus.conf == 0x1c && sleep_ms == 100);
+	assert(!temp->temp_enable(temp, 0));
+	assert(bus.calls == 5 && bus.conf == 0x1d && sleep_ms == 100);
+	free(temp);
 }
 
 static struct {
@@ -648,6 +703,7 @@ void test_i2c_transactions(void)
 
 	test_channel_ownership();
 	test_sensor_device_headers();
+	test_pct2075_shutdown();
 	test_pin_and_init_errors();
 	assert(pac != NULL);
 

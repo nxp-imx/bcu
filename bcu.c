@@ -477,10 +477,8 @@ static int get_temp(struct options_setting *setting)
 	if (!temp)
 		return -1;
 	status = temp->temp_enable(temp, 1);
-	if (!status) {
+	if (!status)
 		degrees = temp->temp_read(temp);
-		status = temp->temp_enable(temp, 0);
-	}
 	free_device_linkedlist_backward(&temp->device);
 	if (status || !isfinite(degrees)) {
 		fprintf(stderr, "Could not read temperature\n");

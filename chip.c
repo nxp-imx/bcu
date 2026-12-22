@@ -124,6 +124,10 @@ float ptc_revA_write(void *ptc_revA, unsigned char *data_buffer, unsigned int re
 }
 
 //////////////////////////PCT2075//////////////////////////////////
+#define PCT2075_REG_CONF	0x01
+#define PCT2075_CONF_SHUTDOWN	0x01
+#define PCT2075_WAKE_DELAY_MS	100
+
 void *pct2075_create(char *chip_specification, void *parent)
 {
 	struct pct2075 *temp = calloc(1, sizeof(*temp));
@@ -159,9 +163,20 @@ int temp_enable(void *pct2075, int enable)
 {
 	struct pct2075 *temp = pct2075;
 	struct i2c_device *bus = (void *)temp->temp_dev.device.parent;
-	const unsigned char cmd[] = {0x01, enable ? 1 : 0};
+	unsigned char cmd[] = {PCT2075_REG_CONF, 0};
+	unsigned char config;
+	int status;
 
-	return bus->i2c_transfer(bus, temp->addr, cmd, sizeof(cmd), NULL, 0);
+	status = bus->i2c_transfer(bus, temp->addr, cmd, 1, &config, 1);
+	if (status)
+		return status;
+	cmd[1] = enable ? config & ~PCT2075_CONF_SHUTDOWN : config | PCT2075_CONF_SHUTDOWN;
+	if (cmd[1] == config)
+		return 0;
+	status = bus->i2c_transfer(bus, temp->addr, cmd, sizeof(cmd), NULL, 0);
+	if (!status && enable)
+		msleep(PCT2075_WAKE_DELAY_MS);
+	return status;
 }
 
 //////////////////////////SA56004ED//////////////////////////////////
