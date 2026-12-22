@@ -1,6 +1,7 @@
 name: BCU CI
 
 on:
+  pull_request:
   push:
     tags:
       - 'bcu_*'
@@ -10,6 +11,7 @@ permissions:
 
 jobs:
   build:
+    if: startsWith(github.ref, 'refs/tags/bcu_')
     strategy:
       matrix:
         include:
