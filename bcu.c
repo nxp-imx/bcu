@@ -248,34 +248,37 @@ static int lsbootmode(struct options_setting* setting, int show_id)
 	return i;
 }
 
-struct gpio_device* get_gpio(char* gpio_name, struct board_info* board)
+static void *open_mapped_device(struct board_info *board, char *name, char *custom,
+				enum mapping_type type, enum device_kind kind)
 {
 	char path[MAX_PATH_LENGTH];
-	void* head = NULL;
-	void* end_point;
-	struct gpio_device* gpio = NULL;
+	char *route = custom;
+	void *head = NULL;
 
-	if (get_path(path, gpio_name, board) == -1)
+	if (!board)
 		return NULL;
-	end_point = build_device_linkedlist_forward(&head, path);
-	if (end_point == NULL)
-	{
-		printf("get_gpio: error building device linked list\n");
-		return NULL;
+	if (!route || !route[0]) {
+		if (get_mapping_type(name, board) != type || get_path(path, name, board) < 0) {
+			fprintf(stderr, "No matching device mapping for '%s'\n", name);
+			return NULL;
+		}
+		route = path;
 	}
-	gpio = end_point;
+	if (validate_device_path(route, kind))
+		return NULL;
+	return build_device_linkedlist_forward(&head, route);
+}
 
-	return gpio;
+struct gpio_device* get_gpio(char* gpio_name, struct board_info* board)
+{
+	return open_mapped_device(board, gpio_name, NULL, gpio, DEVICE_GPIO);
 }
 
 int get_gpio_id(char* gpio_name, struct board_info* board)
 {
-	int id = 0;
-	char path[MAX_PATH_LENGTH];
-
-	id = get_path(path, gpio_name, board);
-
-	return id;
+	if (get_mapping_type(gpio_name, board) != gpio)
+		return -1;
+	return get_item_location(gpio_name, board);
 }
 
 int set_gpiod(struct gpio_device* gpio, int onoff)
@@ -336,24 +339,14 @@ void free_gpio(struct gpio_device* gpio)
 	return;
 }
 
-static void *open_sensor(struct options_setting *setting, char *name)
+static void *open_sensor(struct options_setting *setting, char *name, enum device_kind kind)
 {
 	struct board_info *board = get_board(setting->board);
-	char path[MAX_PATH_LENGTH];
-	void *head = NULL, *sensor;
+	enum mapping_type type = kind == DEVICE_PTC ? ptc : temperature;
+	void *sensor;
 
 	setting->no_release_pins = 1;
-	if (!board)
-		return NULL;
-	if (setting->path[0]) {
-		sensor = build_device_linkedlist_forward(&head, setting->path);
-	} else {
-		if (get_path(path, name, board) < 0) {
-			fprintf(stderr, "Could not find the %s path\n", name);
-			return NULL;
-		}
-		sensor = build_device_linkedlist_forward(&head, path);
-	}
+	sensor = open_mapped_device(board, name, setting->path, type, kind);
 	if (!sensor)
 		fprintf(stderr, "Could not open the %s path\n", name);
 	return sensor;
@@ -380,7 +373,7 @@ static int ptc_write_value(struct ptc_device *ptc, unsigned int reg, unsigned sh
 
 static int ptc_set_target_temperature(struct options_setting *setting)
 {
-	struct ptc_device *ptc = open_sensor(setting, "ptc");
+	struct ptc_device *ptc = open_sensor(setting, "ptc", DEVICE_PTC);
 	int status = -1;
 
 	if (!ptc)
@@ -420,7 +413,7 @@ static int ptc_set_current_temperature(struct options_setting *setting)
 
 	if (ptc_encode_temperature(setting->ptc_temp, &temperature))
 		return -1;
-	ptc = open_sensor(setting, "ptc");
+	ptc = open_sensor(setting, "ptc", DEVICE_PTC);
 	if (!ptc)
 		return -1;
 	status = ptc_write_value(ptc, 0x01, temperature);
@@ -430,7 +423,7 @@ static int ptc_set_current_temperature(struct options_setting *setting)
 
 static int ptc_read_value(struct options_setting *setting, unsigned int reg, float *value)
 {
-	struct ptc_device *ptc = open_sensor(setting, "ptc");
+	struct ptc_device *ptc = open_sensor(setting, "ptc", DEVICE_PTC);
 	float result;
 
 	if (!ptc)
@@ -477,7 +470,7 @@ static int ptc_get_is_enable(struct options_setting *setting)
 
 static int get_temp(struct options_setting *setting)
 {
-	struct temp_device *temp = open_sensor(setting, "temp");
+	struct temp_device *temp = open_sensor(setting, "temp", DEVICE_TEMP);
 	float degrees = NAN;
 	int status;
 
@@ -499,12 +492,8 @@ static int get_temp(struct options_setting *setting)
 
 static int set_gpio(struct options_setting* setting)
 {
-	struct board_info* board = get_board(setting->board);
-	if (board == NULL)
-		return -1;
-	void* head = NULL;
-	void* end_point;
-	char path[MAX_PATH_LENGTH];
+	struct board_info *board = get_board(setting->board);
+	struct gpio_device *pin;
 	int status = -1;
 
 	if (setting->output_state == -1)
@@ -513,43 +502,20 @@ static int set_gpio(struct options_setting* setting)
 		return -1;
 	}
 
-	if (strlen(setting->path) == 0)
-	{
-		if (strlen(setting->gpio_name) == 0)
-		{
-			printf("could not detect a valid gpio name entered\n");
-			printf("please enter the name of the gpio pin,\n");
-			printf("to see a list of available gpio pin, please use command lsgpio\n");
-			return -1;
-
-		}
-		if (get_path(path, setting->gpio_name, board) == -1) {
-			printf("failed to find gpio path\n"); return -1;
-		}
-		end_point = build_device_linkedlist_forward(&head, path);
-	}
-	else
-	{
-		end_point = build_device_linkedlist_forward(&head, setting->path);
-	}
-
-	if (end_point == NULL)
-	{
-		printf("set_gpio: error building device linked list\n");
+	pin = open_mapped_device(board, setting->gpio_name, setting->path, gpio, DEVICE_GPIO);
+	if (!pin)
 		return -1;
-	}
 
 	//delay
 	msleep(setting->delay);
 
-	struct gpio_device* gpio = end_point;
 	if (setting->output_state == 1)
-		status = gpio->gpio_write(gpio, 0xFF);
+		status = pin->gpio_write(pin, 0xFF);
 	else if (setting->output_state == 0)
-		status = gpio->gpio_write(gpio, 0x00);
+		status = pin->gpio_write(pin, 0x00);
 	else if (setting->output_state == 2) {
-		if (gpio->gpio_toggle)
-			status = gpio->gpio_toggle(gpio);
+		if (pin->gpio_toggle)
+			status = pin->gpio_toggle(pin);
 		else
 			fprintf(stderr, "This GPIO does not support toggle.\n");
 	}
@@ -563,57 +529,29 @@ static int set_gpio(struct options_setting* setting)
 	if (!status)
 		msleep(setting->hold);
 
-	free_device_linkedlist_backward(end_point);
+	free_gpio(pin);
 	return status;
 }
 
 static int get_gpio_level(struct options_setting* setting)
 {
-	struct board_info* board = get_board(setting->board);
-	if (board == NULL)
-		return -1;
-	void* head = NULL;
-	void* end_point;
-	char path[MAX_PATH_LENGTH];
-	int status = -1;
+	struct board_info *board = get_board(setting->board);
+	struct gpio_device *pin;
+	int status;
 	unsigned char buff = 0;
 
-	if (strlen(setting->path) == 0)
-	{
-		if (strlen(setting->gpio_name) == 0)
-		{
-			printf("could not detect a valid gpio name entered\n");
-			printf("please enter the name of the gpio pin,\n");
-			printf("to see a list of available gpio pin, please use command lsgpio\n");
-			return -1;
-
-		}
-		if (get_path(path, setting->gpio_name, board) == -1) {
-			printf("failed to find gpio path\n"); return -1;
-		}
-		end_point = build_device_linkedlist_forward(&head, path);
-	}
-	else
-	{
-		end_point = build_device_linkedlist_forward(&head, setting->path);
-	}
-
-	if (end_point == NULL)
-	{
-		printf("get_gpio_level: error building device linked list\n");
+	pin = open_mapped_device(board, setting->gpio_name, setting->path, gpio, DEVICE_GPIO);
+	if (!pin)
 		return -1;
-	}
 
-	struct gpio_device* gpio = end_point;
-
-	status = gpio->gpio_read(gpio, &buff);
+	status = pin->gpio_read(pin, &buff);
 
 	if (status)
 		printf("get gpio failed, error = 0x%x\n", status);
 	else
 		printf("get %s level=%s\n", setting->gpio_name, buff ? "HIGH" : "LOW");
 
-	free_device_linkedlist_backward(end_point);
+	free_gpio(pin);
 	return status;
 }
 

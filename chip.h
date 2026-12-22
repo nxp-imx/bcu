@@ -115,9 +115,21 @@ struct temp_device {
 	int (*temp_enable)(void*, int);
 };
 
+enum device_kind {
+	DEVICE_NONE,
+	DEVICE_I2C,
+	DEVICE_GPIO,
+	DEVICE_POWER,
+	DEVICE_EEPROM,
+	DEVICE_TEMP,
+	DEVICE_PTC,
+};
+
 struct name_and_init_func {
 	char* name;
 	void* (*create_funcptr)(char*, void*);
+	enum device_kind kind;
+	enum device_kind parent_kind;
 };
 struct ptc_device {
 	struct device device;

@@ -248,71 +248,86 @@ int get_chip_specification_by_chipname(char* path, char* chip_specification,
 	return -1;
 }
 
-void* build_device_linkedlist_forward(void** head, char* path)
+static const struct name_and_init_func *find_chip(const char *specification)
 {
-	//printf("original path: %s\n", path );
+	size_t length = strcspn(specification, "{/");
 
-	char remaining_path[MAX_PATH_LENGTH];
-	char chip_name[MAX_CHIP_SPEC_LENGTH];
-	struct device* current = NULL;
-	struct device* previous = NULL;
-	struct device *first = NULL;
+	for (int index = 0; index < num_of_chips; index++) {
+		const struct name_and_init_func *chip = &chip_list[index];
 
-	if (head != NULL)
-		*head = NULL;
-	if (!path)
-		return NULL;
-	if (path[0] == '/')
-		path++; //ignore the first '/'
-	if (strlen(path) < MAX_PATH_LENGTH)
-		strcpy(remaining_path, path);
-	else {
-		printf("entered path exceeded maximum length of the buffer\n");
+		if (strlen(chip->name) == length && !strncmp(chip->name, specification, length))
+			return chip;
+	}
+	return NULL;
+}
+
+int validate_device_path(const char *path, enum device_kind expected)
+{
+	const char *segment = path;
+	enum device_kind kind = DEVICE_NONE;
+	size_t count = 0;
+
+	if (!path || strlen(path) >= MAX_PATH_LENGTH)
+		return -1;
+	while (*(segment += strspn(segment, "/"))) {
+		const struct name_and_init_func *chip = find_chip(segment);
+
+		if (++count >= MAX_DEVICE_PATH_SEGMENTS || !chip || chip->parent_kind != kind) {
+			fprintf(stderr, "Invalid device path segment '%.*s'\n",
+				(int)strcspn(segment, "/"), segment);
+			return -1;
+		}
+		kind = chip->kind;
+		segment += strcspn(segment, "/");
+	}
+	if (!count || (expected != DEVICE_NONE && kind != expected)) {
+		fprintf(stderr, "Unexpected device endpoint in path '%s'\n", path);
+		return -1;
+	}
+	return 0;
+}
+
+static struct device *create_path_device(char *specification, struct device *parent)
+{
+	const struct name_and_init_func *chip = find_chip(specification);
+	struct device *child = chip->create_funcptr(specification, parent);
+
+	if (!child) {
+		fprintf(stderr, "Failed to create %s device\n", chip->name);
 		return NULL;
 	}
-	char* chip_specification = strtok(remaining_path, "/");
-	//printf("chip_specification: %s\n", chip_specification);
-	int found = 0;
-	while (chip_specification != NULL)
-	{
-		get_chip_name(chip_specification, chip_name, sizeof(chip_name));
-		found = 0;
-		for (int i = 0; i < num_of_chips; i++)
-		{
-			if (strcmp(chip_list[i].name, chip_name) == 0)
-			{
-				found = 1;
-				current = chip_list[i].create_funcptr(chip_specification, previous);
-				if (current == NULL)
-				{
-					printf("failed to create %s data structure\n", chip_name);
-					free_device_linkedlist_backward(previous);
-					return NULL;
-				}
-				if (!first)
-					first = current;
+	child->child = NULL;
+	if (parent)
+		parent->child = child;
+	return child;
+}
 
-				if (previous != NULL)
-					previous->child = current;
+void* build_device_linkedlist_forward(void** head, char* path)
+{
+	char remaining_path[MAX_PATH_LENGTH];
+	struct device *previous = NULL;
+	struct device *first = NULL;
 
-				previous = current;
-			}
-		}
-		if (!found)
-		{
-			printf("did not recognize chip '%s'\n", chip_name);
+	if (head)
+		*head = NULL;
+	if (validate_device_path(path, DEVICE_NONE))
+		return NULL;
+	strcpy(remaining_path, path);
+	for (char *specification = strtok(remaining_path, "/"); specification;
+	     specification = strtok(NULL, "/")) {
+		struct device *current = create_path_device(specification, previous);
+
+		if (!current) {
 			free_device_linkedlist_backward(previous);
 			return NULL;
 		}
-		chip_specification = strtok(NULL, "/");
-		//printf("chip_specification: %s\n", chip_specification);
+		if (!first)
+			first = current;
+		previous = current;
 	}
-	if (current)
-		current->child = NULL;
 	if (head)
 		*head = first;
-	//printf("finished\n");
-	return current;
+	return previous;
 }
 
 void set_options_default(struct options_setting* setting)
@@ -850,22 +865,12 @@ int parse_options(char* cmd, int argc, char** argv, struct options_setting* sett
 		{
 			if (board == NULL)
 				return -1;
-			int j = 0;
 			int found = 0;
-			while (board->mappings[j].name != NULL)
-			{
-				if (strcmp(board->mappings[j].name, argv[i]) == 0)
-				{
-					found = 1;
-					if (copy_option_string(setting->gpio_name,
-							       sizeof(setting->gpio_name),
-							       argv[i], "GPIO name") < 0)
-					{
-						return -1;
-					}
-					break;
-				}
-				j++;
+			if (get_mapping_type(argv[i], board) == gpio) {
+				found = 1;
+				if (copy_option_string(setting->gpio_name, sizeof(setting->gpio_name),
+						       argv[i], "GPIO name") < 0)
+					return -1;
 			}
 			int k = 0;
 			if (board->boot_modes != NULL)
@@ -914,6 +919,18 @@ int parse_options(char* cmd, int argc, char** argv, struct options_setting* sett
 			}
 		}
 	}
+	if (setting->path[0]) {
+		enum device_kind kind = DEVICE_NONE;
+
+		if (!strcmp(cmd, "set_gpio") || !strcmp(cmd, "get_level"))
+			kind = DEVICE_GPIO;
+		else if (!strcmp(cmd, "temp"))
+			kind = DEVICE_TEMP;
+		else if (!strncmp(cmd, "ptc_", 4))
+			kind = DEVICE_PTC;
+		if (kind != DEVICE_NONE && validate_device_path(setting->path, kind))
+			return -1;
+	}
 	return 0;
 }
 
@@ -938,7 +955,6 @@ void* build_device_linkedlist_smart(void** new_head, char* new_path, void* old_h
 {
 	char new_remaining_path[MAX_PATH_LENGTH];
 	char old_remaining_path[MAX_PATH_LENGTH];
-	char chip_name[MAX_CHIP_SPEC_LENGTH];
 	char *old_chip_specifications[MAX_DEVICE_PATH_SEGMENTS];
 	char *new_chip_specifications[MAX_DEVICE_PATH_SEGMENTS];
 	struct device *current = old_head, *previous = NULL;
@@ -952,7 +968,7 @@ void* build_device_linkedlist_smart(void** new_head, char* new_path, void* old_h
 		free_device_linkedlist_forward(old_head);
 		return build_device_linkedlist_forward(new_head, new_path);
 	}
-	if (!new_path)
+	if (validate_device_path(new_path, DEVICE_NONE))
 		goto fail;
 
 	if (new_path[0] == '/')
@@ -1031,32 +1047,10 @@ void* build_device_linkedlist_smart(void** new_head, char* new_path, void* old_h
 	//reallocation
 	while (new_chip_specifications[index] != NULL)
 	{
-		get_chip_name(new_chip_specifications[index], chip_name, sizeof(chip_name));
-		int found = 0;
-		for (int i = 0; i < num_of_chips; i++)
-		{
-			if (strcmp(chip_list[i].name, chip_name) == 0)
-			{
-				found = 1;
-				current = chip_list[i].create_funcptr(new_chip_specifications[index], previous);
-				if (current == NULL)
-				{
-					printf("failed to create %s data structure\n", chip_name);
-					goto fail;
-				}
-				current->child = NULL;
-				if (previous != NULL) {
-					previous->child = current;
-					previous = current;
-				}
-			}
-
-		}
-		if (!found)
-		{
-			printf("did not recognize chip '%s'\n", chip_name);
+		current = create_path_device(new_chip_specifications[index], previous);
+		if (!current)
 			goto fail;
-		}
+		previous = current;
 		index++;
 	}
 	return current;

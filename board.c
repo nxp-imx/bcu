@@ -44,7 +44,7 @@ int have_gpio(char* gpio_name, struct board_info* board)
 	int i = 0;
 	while (board->mappings[i].name != NULL)
 	{
-		if (strcmp(gpio_name, board->mappings[i].name) == 0)
+		if (board->mappings[i].type == gpio && !strcmp(gpio_name, board->mappings[i].name))
 		{
 			return 0;
 		}

@@ -114,6 +114,7 @@ int get_chip_specification_by_chipname(char *path, char *chip_specification,
 void get_chip_name(const char *chip_specification, char *chip_name, size_t size);
 void free_device_linkedlist_backward(struct device* ptr);
 void free_device_linkedlist_forward(struct device* ptr);
+int validate_device_path(const char *path, enum device_kind expected);
 void* build_device_linkedlist_forward(void** head, char* path);
 void* build_device_linkedlist_smart(void** new_head, char* new_path, void* old_head, char* old_path);
 
