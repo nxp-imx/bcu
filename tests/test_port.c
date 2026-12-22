@@ -13,13 +13,14 @@
 #define ftdi_get_library_version mock_ftdi_get_library_version
 #define ftdi_get_error_string mock_ftdi_get_error_string
 #define ftdi_set_eeprom_value mock_ftdi_set_eeprom_value
-#define ftdi_set_eeprom_user_data mock_ftdi_set_eeprom_user_data
 #define ftdi_erase_eeprom mock_ftdi_erase_eeprom
 #define ftdi_get_eeprom_value mock_ftdi_get_eeprom_value
 #define ftdi_eeprom_build mock_ftdi_eeprom_build
 #define ftdi_write_eeprom mock_ftdi_write_eeprom
 #define ftdi_read_eeprom mock_ftdi_read_eeprom
 #define ftdi_get_eeprom_buf mock_ftdi_get_eeprom_buf
+#define ftdi_set_eeprom_buf mock_ftdi_set_eeprom_buf
+#define ftdi_read_eeprom_location mock_ftdi_read_eeprom_location
 #define ftdi_eeprom_decode mock_ftdi_eeprom_decode
 #define ftdi_eeprom_get_strings mock_ftdi_eeprom_get_strings
 #define libusb_get_port_numbers mock_libusb_get_port_numbers
@@ -130,13 +131,15 @@ uint8_t mock_libusb_get_bus_number(libusb_device *device)
 }
 
 enum eeprom_stage {
-	INIT_DEFAULTS, SET_VALUE, SET_USER_AREA, ERASE, GET_CHIP, BUILD, WRITE,
+	INIT_DEFAULTS, SET_VALUE, SET_IMAGE, ERASE, GET_CHIP, BUILD, WRITE,
 	READ, GET_SIZE, GET_IMAGE, DECODE, GET_SERIAL,
 };
 
 static struct {
 	enum eeprom_stage stages[16];
 	int calls, fail_at, fail_status, chip, size;
+	int upper_reads, upper_status;
+	unsigned short upper_word;
 	unsigned char image[FTDI_EEPROM_IMAGE_MAX];
 } eeprom_port;
 
@@ -154,9 +157,12 @@ static void reset_eeprom_port(int fail_at)
 	eeprom_port.fail_status = -6;
 	eeprom_port.chip = 0x46;
 	eeprom_port.size = 0x80;
+	eeprom_port.upper_word = 0xffff;
+	eeprom_port.image[0x18] = 0x46;
 	eeprom_port.image[0x12] = 0x40;
 	eeprom_port.image[0x13] = 14;
 	memset(eeprom_port.image + FTDI_EEPROM_UAREA_START, 0x0d, BCU_FTDI_EEPROM_USE_LEN);
+	memcpy(eeprom_port.image + 128, eeprom_port.image, 128);
 }
 
 static int mock_ftdi_eeprom_initdefaults(struct ftdi_context *ftdi, const char *manufacturer,
@@ -169,16 +175,21 @@ static int mock_ftdi_eeprom_initdefaults(struct ftdi_context *ftdi, const char *
 int mock_ftdi_set_eeprom_value(struct ftdi_context *ftdi, enum ftdi_eeprom_value key, int value)
 {
 	assert((key == MAX_POWER && value == 100) ||
-	       (key == USER_DATA_ADDR && value == FTDI_EEPROM_UAREA_START) ||
+	       (key == CHIP_TYPE && value == eeprom_port.chip) ||
 	       ((key == CHANNEL_A_DRIVER || key == CHANNEL_B_DRIVER || key == CHANNEL_C_DRIVER ||
 		 key == CHANNEL_D_DRIVER) && value == DRIVER_VCP));
 	return eeprom_step(ftdi, SET_VALUE);
 }
 
-int mock_ftdi_set_eeprom_user_data(struct ftdi_context *ftdi, const char *data, int size)
+int mock_ftdi_set_eeprom_buf(struct ftdi_context *ftdi, const unsigned char *data, int size)
 {
-	assert(size == BCU_FTDI_EEPROM_USE_LEN && (unsigned char)data[0] == 0x0d);
-	return eeprom_step(ftdi, SET_USER_AREA);
+	unsigned int start = data[0x0e] & (size - 1);
+	unsigned int serial = data[0x12] & (size - 1);
+
+	assert(size == eeprom_port.size && data[FTDI_EEPROM_UAREA_START] == 0x0d);
+	assert(start >= FTDI_EEPROM_UAREA_START + BCU_FTDI_EEPROM_USE_LEN);
+	assert(data[start] == 2 && data[start + 1] == 3 && data[serial + 2] == 'A');
+	return eeprom_step(ftdi, SET_IMAGE);
 }
 
 int mock_ftdi_erase_eeprom(struct ftdi_context *ftdi)
@@ -197,7 +208,17 @@ int mock_ftdi_get_eeprom_value(struct ftdi_context *ftdi, enum ftdi_eeprom_value
 
 int mock_ftdi_eeprom_build(struct ftdi_context *ftdi)
 {
+	const unsigned char strings[] = {2, 3, 2, 3, 4, 3, 'A', 0, 2, 3, 0};
 	int status = eeprom_step(ftdi, BUILD);
+	unsigned int offset = 0x9a & (eeprom_port.size - 1);
+
+	if (!status) {
+		eeprom_port.image[0x0e] = 0x9a;
+		eeprom_port.image[0x10] = 0x9c;
+		eeprom_port.image[0x12] = 0x9e;
+		eeprom_port.image[0x13] = 4;
+		memcpy(eeprom_port.image + offset, strings, sizeof(strings));
+	}
 	return status ? status : 42; /* libftdi build has a nonzero success value. */
 }
 
@@ -209,6 +230,13 @@ int mock_ftdi_write_eeprom(struct ftdi_context *ftdi)
 int mock_ftdi_read_eeprom(struct ftdi_context *ftdi)
 {
 	return eeprom_step(ftdi, READ);
+}
+
+int mock_ftdi_read_eeprom_location(struct ftdi_context *ftdi, int address, unsigned short *value)
+{
+	assert(ftdi == &mock_context && address == 0x80 + eeprom_port.upper_reads++);
+	*value = eeprom_port.upper_word;
+	return eeprom_port.upper_status;
 }
 
 int mock_ftdi_get_eeprom_buf(struct ftdi_context *ftdi, unsigned char *buf, int size)
@@ -238,8 +266,8 @@ int mock_ftdi_eeprom_get_strings(struct ftdi_context *ftdi, char *manufacturer, 
 static void test_eeprom_port(void)
 {
 	static const enum eeprom_stage write_stages[] = {
-		INIT_DEFAULTS, SET_VALUE, SET_VALUE, SET_VALUE, SET_VALUE, SET_VALUE, SET_VALUE,
-		SET_USER_AREA, ERASE, GET_CHIP, BUILD, WRITE,
+		READ, GET_IMAGE, INIT_DEFAULTS, SET_VALUE, SET_VALUE, SET_VALUE, SET_VALUE,
+		SET_VALUE, SET_VALUE, BUILD, GET_IMAGE, SET_IMAGE, WRITE,
 	};
 	static const enum eeprom_stage read_stages[] = {READ, GET_SIZE, GET_IMAGE, DECODE, GET_SERIAL};
 	int write_count = sizeof(write_stages) / sizeof(write_stages[0]);
@@ -262,8 +290,26 @@ static void test_eeprom_port(void)
 		assert(memcmp(write_stages, eeprom_port.stages, calls * sizeof(write_stages[0])) == 0);
 	}
 	reset_eeprom_port(0);
-	eeprom_port.chip = -1;
-	assert(ft_write_eeprom(&fi, addr, data, sizeof(data), serial) < 0 && eeprom_port.calls == 10);
+	eeprom_port.image[0x18] = 0xff;
+	assert(ft_write_eeprom(&fi, addr, data, sizeof(data), serial) < 0 && eeprom_port.calls == 2);
+	reset_eeprom_port(0);
+	eeprom_port.size = 256;
+	eeprom_port.chip = eeprom_port.image[0x18] = 0x66;
+	assert(ft_write_eeprom(&fi, addr, data, sizeof(data), serial) == 0);
+	assert(!memcmp(write_stages, eeprom_port.stages, sizeof(write_stages)));
+	reset_eeprom_port(0);
+	memset(eeprom_port.image, 0xff, sizeof(eeprom_port.image));
+	eeprom_port.upper_word = 0x0000;
+	assert(ft_write_eeprom(&fi, addr, data, sizeof(data), serial) < 0 && eeprom_port.calls == 2);
+	reset_eeprom_port(0);
+	memset(eeprom_port.image, 0xff, sizeof(eeprom_port.image));
+	eeprom_port.upper_status = -6;
+	assert(ft_write_eeprom(&fi, addr, data, sizeof(data), serial) == -6 && eeprom_port.calls == 2);
+	reset_eeprom_port(0);
+	memset(eeprom_port.image, 0xff, sizeof(eeprom_port.image));
+	assert(ft_write_eeprom(&fi, addr, data, sizeof(data), serial) == 0);
+	assert(eeprom_port.upper_reads == 128 && eeprom_port.stages[2] == ERASE &&
+	       eeprom_port.stages[3] == GET_CHIP && eeprom_port.calls == write_count + 2);
 	reset_eeprom_port(1);
 	assert(ft_erase_eeprom(&fi) == -6 && eeprom_port.calls == 1);
 	reset_eeprom_port(0);
