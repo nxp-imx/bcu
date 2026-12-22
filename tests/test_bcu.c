@@ -1148,6 +1148,82 @@ static void test_pulse_errors(void)
 	}
 }
 
+static struct {
+	int values[3];
+	uint64_t time_us[3];
+	int errors[3];
+	int calls;
+} reset_trace;
+
+static int mock_reset_write(void *gpio, unsigned char value)
+{
+	struct gpio_device *pin = gpio;
+	int slot = reset_trace.calls++;
+
+	assert(slot < 3);
+	reset_trace.values[slot] = (pin->pin_bitmask << 8) | value;
+	reset_trace.time_us[slot] = mock_clock;
+	return reset_trace.errors[slot];
+}
+
+static void test_reset_boot_switch(void)
+{
+	struct options_setting setting;
+	struct board_info *board = get_board("imx8dxl_obx");
+	struct mapping *saved = board->mappings;
+	struct mapping mappings[] = {
+		{"bootmode_sel", gpio, "/ft4232h_gpio{channel=0;pin_bitmask=2}", 0x00},
+		{"reset", gpio, "/ft4232h_gpio{channel=0;pin_bitmask=1}", 0x01},
+		{"remote_en", gpio, "/ft4232h_gpio{channel=0;pin_bitmask=4}", 0x01},
+		{0},
+	};
+	struct gpio_device pins[] = {
+		{.gpio_write = mock_reset_write, .pin_bitmask = 2},
+		{.gpio_write = mock_reset_write, .pin_bitmask = 1},
+		{.gpio_write = mock_reset_write, .pin_bitmask = 4},
+	};
+	struct mock_gpio_route routes[] = {
+		{mappings[0].path, &pins[0]}, {mappings[1].path, &pins[1]},
+		{mappings[2].path, &pins[2]}, {0},
+	};
+
+	set_options_default(&setting);
+	strcpy(setting.board, board->name);
+	setting.delay = 2;
+	setting.hold = 40;
+	mock_gpio_routes = routes;
+	for (int remote_only = 0; remote_only <= 1; remote_only++) {
+		uint64_t start = mock_clock;
+
+		board->mappings = mappings + remote_only;
+		reset_trace.calls = 0;
+		assert(!reset(&setting) && reset_trace.calls == 3);
+		assert(reset_trace.values[0] == 0x100 && reset_trace.values[2] == 0x1ff);
+		assert(reset_trace.values[1] == (remote_only ? 0x400 : 0x2ff));
+		assert(reset_trace.time_us[0] == start + 2000);
+		assert(reset_trace.time_us[1] == start + 42000);
+		assert(reset_trace.time_us[2] == start + 52000);
+	}
+	setting.boot_mode_hex = 0;
+	reset_trace.calls = 0;
+	assert(!reset(&setting) && reset_trace.calls == 2);
+	assert(reset_trace.values[0] == 0x100 && reset_trace.values[1] == 0x1ff);
+	assert(reset_trace.time_us[1] - reset_trace.time_us[0] == 40000);
+
+	setting.boot_mode_hex = -1;
+	for (int fail_at = 0; fail_at < 3; fail_at++) {
+		int calls = fail_at == 0 ? 2 : 3;
+
+		memset(&reset_trace, 0, sizeof(reset_trace));
+		reset_trace.errors[calls - 1] = -1;
+		reset_trace.errors[fail_at] = -2;
+		assert(reset(&setting) == -2 && reset_trace.calls == calls);
+		assert(reset_trace.values[0] == 0x100 && reset_trace.values[calls - 1] == 0x1ff);
+	}
+	mock_gpio_routes = NULL;
+	board->mappings = saved;
+}
+
 static void test_onoff_without_remote_enable(void)
 {
 	struct options_setting setting = {0};
@@ -2402,6 +2478,7 @@ int main(void)
 	test_command_errors();
 	test_eeprom_default_overrides();
 	test_pulse_errors();
+	test_reset_boot_switch();
 	test_onoff_without_remote_enable();
 	test_monitor_without_board_controls();
 	test_monitor_dump_close_failure();

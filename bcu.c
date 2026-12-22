@@ -1104,11 +1104,26 @@ static int pulse_gpio(struct gpio_device *gpio, unsigned char idle, int hold_ms)
 	return status ? status : release;
 }
 
+static int select_boot_switch(struct board_info *board)
+{
+	char *name = "bootmode_sel";
+	int index = get_gpio_id(name, board);
+
+	if (index < 0) {
+		name = "remote_en";
+		index = get_gpio_id(name, board);
+	}
+	if (index < 0) {
+		fprintf(stderr, "Could not find remote_en\n");
+		return -1;
+	}
+	return write_named_gpio(board, name, (board->mappings[index].initinfo & 0xf) ? 0x00 : 0xff);
+}
+
 static int reset(struct options_setting *setting)
 {
 	struct board_info *board = get_board(setting->board);
-	struct gpio_device *gpio;
-	int status, index, hold;
+	int status, index, hold, release;
 	unsigned char idle;
 
 	if (!board)
@@ -1128,43 +1143,30 @@ static int reset(struct options_setting *setting)
 	status = reset_sense_ranges(board);
 	if (status)
 		return status;
-	gpio = get_gpio("reset", board);
-	if (!gpio) {
-		fprintf(stderr, "Could not open reset GPIO\n");
-		return -1;
-	}
 
 	hold = setting->hold ? setting->hold : (int)board->reset_time_ms;
 	printf("resetting in: %.2fs\n", hold / 1000.0);
 	msleep(setting->delay);
-	status = pulse_gpio(gpio, idle, hold);
-	free_gpio(gpio);
+	status = write_named_gpio(board, "reset", (unsigned char)~idle);
+	if (!status) {
+		msleep(hold);
+		if (setting->boot_mode_hex == -1) {
+			status = select_boot_switch(board);
+			if (!status)
+				msleep(10);
+		}
+	}
+	release = write_named_gpio(board, "reset", idle);
+	if (!status)
+		status = release;
 	if (status) {
 		fprintf(stderr, "reset failed: %d\n", status);
 		return status;
 	}
 
-	if (setting->boot_mode_hex == -1) {
-		if (have_gpio("bootmode_sel", board) == 0) {
-			status = write_named_gpio(board, "bootmode_sel", 0xff);
-			if (!status) {
-				msleep(10);
-				status = write_named_gpio(board, "reset", idle);
-			}
-		} else {
-			index = get_gpio_id("remote_en", board);
-			if (index < 0) {
-				fprintf(stderr, "Could not find remote_en\n");
-				return -1;
-			}
-			status = write_named_gpio(board, "remote_en",
-						   (board->mappings[index].initinfo & 0xf) ? 0x00 : 0xff);
-		}
-		if (status)
-			return status;
+	if (setting->boot_mode_hex == -1)
 		printf("%sDISABLE%s remote bootmode control, boot by %sBOOT SWITCH%s\n",
 		       g_vt_red, g_vt_default, g_vt_yellow, g_vt_default);
-	}
 	printf("reset successfully\n");
 	return 0;
 }
