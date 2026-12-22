@@ -97,6 +97,55 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      - name: Fetch and verify release Wiki
+        shell: bash
+        run: |
+          wiki_dir="$RUNNER_TEMP/bcu-wiki"
+          git clone --depth 1 --branch master "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.wiki.git" "$wiki_dir"
+          release_version="${GITHUB_REF_NAME#bcu_}"
+          wiki_version=$(awk '/^\*\*Ver\. / { print; exit }' "$wiki_dir/Home.md")
+          if [[ "$wiki_version" != "**Ver. $release_version**" ]]; then
+            printf '::error::Release %s does not match the Wiki version header (%s). Push the matching Wiki before deploying.\n' \
+              "$GITHUB_REF_NAME" "${wiki_version:-missing}"
+            exit 1
+          fi
+          git -C "$wiki_dir" log -1 --format='Wiki commit: %H'
+
+      - name: Install PDF renderer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core pandoc weasyprint
+
+      - name: Generate PDF release notes
+        working-directory: ${{ runner.temp }}/bcu-wiki
+        run: |
+          stylesheet="$RUNNER_TEMP/bcu-print.css"
+          cat > "$stylesheet" <<'CSS'
+          @page { size: A4; margin: 15mm; }
+          body { margin: 0; font: 10.5pt/1.35 "DejaVu Sans", sans-serif; overflow-wrap: anywhere; }
+          h1, h2, h3, h4, h5, h6 { break-after: avoid; }
+          a { color: #0969da; }
+          pre, code { font-family: "DejaVu Sans Mono", monospace; }
+          pre { font-size: 8.5pt; white-space: pre-wrap; background: #f6f8fa; padding: 0.6em; }
+          pre > code.sourceCode > span { padding-left: 0; text-indent: 0; }
+          table { width: 100%; border-collapse: collapse; font-size: 9.5pt; overflow-wrap: break-word; }
+          tr { break-inside: avoid; }
+          th, td { border: 1px solid #d0d7de; padding: 0.3em 0.5em; vertical-align: top; }
+          th { background: #f6f8fa; }
+          [id="22-list-of-available-commands--their-functions"] > table th:first-child { width: 44%; }
+          [id="3-supported-platforms"] > table { table-layout: fixed; }
+          [id="3-supported-platforms"] > table th:first-child { width: 38%; }
+          #revision-history th:nth-child(2), #revision-history th:last-child { width: 80pt; }
+          #revision-history th, #revision-history td { overflow-wrap: normal; }
+          figure { margin: 1em 0; break-inside: avoid; }
+          img { max-width: 100%; height: auto; }
+          CSS
+          html_file="$RUNNER_TEMP/bcu-release-notes.html"
+          pandoc Home.md --from=gfm --to=html5 --standalone --section-divs --embed-resources --fail-if-warnings \
+            --css "$stylesheet" --metadata "pagetitle=BCU ${GITHUB_REF_NAME#bcu_} Release Notes" \
+            --output "$html_file"
+          weasyprint "$html_file" "$GITHUB_WORKSPACE/artifacts/BCU.pdf"
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -113,3 +162,4 @@ jobs:
             artifacts/bcu_mac
             artifacts/bcu.exe
             artifacts/bcu_windows_arm64.exe
+            artifacts/BCU.pdf
