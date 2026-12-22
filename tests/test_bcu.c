@@ -130,7 +130,7 @@ static float mock_sample_temp_read(void *temp)
 	(void)temp;
 	assert(strcmp(mock_path, "/mock-temp") == 0);
 	mock_temp_reads++;
-	return mock_temp_fail ? NAN : 24.5f;
+	return mock_temp_fail ? NAN : mock_temp_reads == 1 ? 24.5f : 25.5f;
 }
 
 static struct mock_sample_bus mock_buses[] = {
@@ -142,7 +142,7 @@ static struct gpio_device mock_sr = {
 	.gpio_write = mock_sample_gpio_write,
 	.active_level = 1,
 };
-static struct temp_device mock_temp = {.temp_read = mock_sample_temp_read};
+static struct temp_device mock_temp = {.temp_read = mock_sample_temp_read, .poll_interval_us = 100000};
 
 int test_clock_gettime(clockid_t id, struct timespec *time)
 {
@@ -2105,14 +2105,15 @@ static void test_sample_capture(void)
 	assert(mock_refreshes == 2);
 	assert(sample_core_read(&core) == 0);
 	assert(mock_reads == 2 && mock_temp_reads == 1 && core.degrees == 24.5f);
+	assert(core.temp_next_read == mock_clock + 100000);
 	assert(close_enough(core.cnow_fwrite[0], 1875.0));
 	assert(close_enough(core.cnow_fwrite[1], 312.5));
 	assert(close_enough(core.cnow_fwrite[2], 12500.0 / 30));
 
-	/* Revisit the bus after reading temp, then read both chips once. */
 	mock_path_changes = 0;
 	assert(sample_core_read(&core) == 0);
-	assert(mock_path_changes == 2 && mock_reads == 4);
+	assert(mock_path_changes == 1 && mock_reads == 4);
+	assert(mock_temp_reads == 1 && core.degrees == 24.5f);
 
 	/* A shared shunt changes both rails: one uses a hidden PAC via group2,
 	 * while the one without group2 stays on its own PAC despite the group collision.
@@ -2137,8 +2138,12 @@ static void test_sample_capture(void)
 	assert(mock_sleep == 1000 && core.stats[0].data_size == 4);
 	assert(sample_core_read(&core) == 0 && core.stats[0].data_size == 5);
 	mock_temp_fail = 1;
+	mock_clock = core.temp_next_read;
 	assert(sample_core_read(&core) < 0 && core.stats[0].data_size == 5);
+	assert(mock_temp_reads == 2 && core.degrees == 24.5f);
 	mock_temp_fail = 0;
+	assert(sample_core_read(&core) == 0 && core.stats[0].data_size == 6);
+	assert(mock_temp_reads == 3 && core.degrees == 25.5f);
 	sample_core_free(&core);
 }
 

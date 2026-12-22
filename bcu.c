@@ -1775,6 +1775,7 @@ struct sample_core {
 	void *end_point;
 	char *previous_path;
 	char *temp_path;
+	uint64_t temp_next_read;
 	int reset_flag;
 	int filter_disconnected_rails;
 	unsigned long start;
@@ -2481,17 +2482,19 @@ static int sample_core_read(struct sample_core *core)
 		}
 	}
 
-	if (core->temp_path) {
+	if (core->temp_path && sample_time_us() >= core->temp_next_read) {
 		struct temp_device *temp = sample_select_path(core, core->temp_path);
+		float degrees;
 
-		if (!temp) {
+		if (!temp)
 			return -1;
-		}
-		core->degrees = temp->temp_read(temp);
-		if (!isfinite(core->degrees)) {
+		degrees = temp->temp_read(temp);
+		if (!isfinite(degrees)) {
 			fprintf(stderr, "monitor: could not read temperature\n");
 			return -1;
 		}
+		core->degrees = degrees;
+		core->temp_next_read = sample_time_us() + temp->poll_interval_us;
 	}
 
 	if (sample_autorange(core))
@@ -3190,6 +3193,7 @@ static int monitor(struct options_setting* setting)
 				get_msecond(&maxminstart);
 				avgstart = maxminstart;
 				core.reset_flag = 1;
+				core.temp_next_read = 0;
 
 				break;
 			}
@@ -3202,6 +3206,7 @@ static int monitor(struct options_setting* setting)
 				sample_release_path(&core);
 				if (onoff(setting, 500, DONT_INIT))
 					goto out;
+				core.temp_next_read = 0;
 				break;
 			default:
 				break;

@@ -113,6 +113,7 @@ struct temp_device {
 	struct device device;
 	float (*temp_read)(void*);
 	int (*temp_enable)(void*, int);
+	unsigned int poll_interval_us;
 };
 
 enum device_kind {

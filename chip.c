@@ -127,6 +127,7 @@ float ptc_revA_write(void *ptc_revA, unsigned char *data_buffer, unsigned int re
 #define PCT2075_REG_CONF	0x01
 #define PCT2075_CONF_SHUTDOWN	0x01
 #define PCT2075_WAKE_DELAY_MS	100
+#define PCT2075_DEFAULT_PERIOD_US	100000
 
 void *pct2075_create(char *chip_specification, void *parent)
 {
@@ -140,6 +141,7 @@ void *pct2075_create(char *chip_specification, void *parent)
 	temp->temp_dev.device.parent = parent;
 	temp->temp_dev.temp_read = temp_read;
 	temp->temp_dev.temp_enable = temp_enable;
+	temp->temp_dev.poll_interval_us = PCT2075_DEFAULT_PERIOD_US;
 	temp->addr = extract_parameter_value(chip_specification, "addr");
 	return temp;
 }
@@ -188,6 +190,7 @@ int temp_enable(void *pct2075, int enable)
 #define SA56004_REG_LTLB	0x22	// local temperature low byte
 #define SA56004_CON_RUN_STOP	0x40	// 1 = standby, 0 = free-running conversions
 #define SA56004_CONV_TIME_MS	38	// one conversion, SA56004X data sheet section 7.5
+#define SA56004_DEFAULT_PERIOD_US	62500
 
 void *sa56004_create(char *chip_specification, void *parent)
 {
@@ -201,6 +204,7 @@ void *sa56004_create(char *chip_specification, void *parent)
 	temp->temp_dev.device.parent = parent;
 	temp->temp_dev.temp_read = sa56004_temp_read;
 	temp->temp_dev.temp_enable = sa56004_temp_enable;
+	temp->temp_dev.poll_interval_us = SA56004_DEFAULT_PERIOD_US;
 	temp->addr = extract_parameter_value(chip_specification, "addr");
 	temp->channel = extract_parameter_value(chip_specification, "channel");
 	if (temp->channel != SA56004_CHANNEL_LOCAL && temp->channel != SA56004_CHANNEL_REMOTE)
