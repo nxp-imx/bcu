@@ -1300,7 +1300,6 @@ enum gpio_expander_flags {
 	GPIO_EXP_DIR_9555		= 1 << 7,
 	GPIO_EXP_OUTPUT_UNMASKED	= 1 << 8,
 	GPIO_EXP_INIT_DIRECTION		= 1 << 9,
-	GPIO_EXP_OD_TOGGLE_DIR		= 1 << 10,
 };
 
 static const struct gpio_expander_chip pca6408a_chip = {
@@ -1329,7 +1328,7 @@ static const struct gpio_expander_chip pcal6524h_chip = {
 static const struct gpio_expander_chip adp5585_chip = {
 	0x23, 0x23, 0x27,
 	GPIO_EXP_PORT_OFFSET | GPIO_EXP_WRITE_ADP |
-	GPIO_EXP_OD_OUTPUT_CFG | GPIO_EXP_INIT_DIRECTION | GPIO_EXP_OD_TOGGLE_DIR,
+	GPIO_EXP_OD_OUTPUT_CFG | GPIO_EXP_INIT_DIRECTION,
 };
 
 static const struct gpio_expander_chip pca9670_chip = {
@@ -1566,8 +1565,14 @@ static int gpio_expander_toggle(void *gpio)
 		return gpio_expander_write_direct(parent, exp->addr, current ^ mask);
 	}
 	/* The open-drain latch stays low; toggle the output enable instead. */
-	if ((exp->chip->flags & GPIO_EXP_OD_TOGGLE_DIR) && exp->gpio_device.opendrain > 0)
+	if ((exp->chip->flags & GPIO_EXP_OD_OUTPUT_CFG) && exp->gpio_device.opendrain > 0) {
+		if (!(exp->chip->flags & GPIO_EXP_WRITE_ADP)) {
+			status = gpio_expander_set_output(exp, 0);
+			if (status)
+				return status;
+		}
 		reg = exp->chip->config_reg;
+	}
 	reg = gpio_expander_reg(exp, reg);
 	status = gpio_expander_read_reg(parent, exp->addr, reg, &current);
 	if (status)

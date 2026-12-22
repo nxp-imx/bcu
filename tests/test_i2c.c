@@ -500,31 +500,31 @@ static void test_expander_errors(void)
 	legacy_type = I2C_TYPE_AT24;
 }
 
-struct adp5585_mock {
+struct gpio_expander_mock {
 	struct i2c_device device;
 	unsigned char registers[256], reg;
 	int bytes, reading, stops, read_status, write_status;
 };
 
-static int adp5585_mock_start(void *bus)
+static int gpio_expander_mock_start(void *bus)
 {
-	struct adp5585_mock *mock = bus;
+	struct gpio_expander_mock *mock = bus;
 
 	mock->bytes = 0;
 	return 0;
 }
 
-static int adp5585_mock_stop(void *bus)
+static int gpio_expander_mock_stop(void *bus)
 {
-	struct adp5585_mock *mock = bus;
+	struct gpio_expander_mock *mock = bus;
 
 	mock->stops++;
 	return 0;
 }
 
-static int adp5585_mock_write(void *bus, unsigned char data, int type)
+static int gpio_expander_mock_write(void *bus, unsigned char data, int type)
 {
-	struct adp5585_mock *mock = bus;
+	struct gpio_expander_mock *mock = bus;
 
 	assert(type == I2C_TYPE_GPIO);
 	if (mock->bytes == 0) {
@@ -543,9 +543,9 @@ static int adp5585_mock_write(void *bus, unsigned char data, int type)
 	return 0;
 }
 
-static int adp5585_mock_read(void *bus, unsigned char *data, int nack, int type)
+static int gpio_expander_mock_read(void *bus, unsigned char *data, int nack, int type)
 {
-	struct adp5585_mock *mock = bus;
+	struct gpio_expander_mock *mock = bus;
 
 	assert(type == I2C_TYPE_GPIO && nack == 1 && mock->bytes == 1 && mock->reading);
 	if (mock->read_status)
@@ -557,10 +557,10 @@ static int adp5585_mock_read(void *bus, unsigned char *data, int nack, int type)
 static void test_adp5585_toggle(void)
 {
 	enum { OUT_B = 0x24, DIR_B = 0x28 };
-	struct adp5585_mock fake = {
+	struct gpio_expander_mock fake = {
 		.device = {
-			.i2c_start = adp5585_mock_start, .i2c_stop = adp5585_mock_stop,
-			.i2c_write = adp5585_mock_write, .i2c_read = adp5585_mock_read,
+			.i2c_start = gpio_expander_mock_start, .i2c_stop = gpio_expander_mock_stop,
+			.i2c_write = gpio_expander_mock_write, .i2c_read = gpio_expander_mock_read,
 		},
 		.registers = {[OUT_B] = 0x1f, [DIR_B] = 0x11},
 	};
@@ -590,6 +590,45 @@ static void test_adp5585_toggle(void)
 	assert(gpio && gpio->gpio_toggle(gpio) == 0);
 	assert(fake.registers[OUT_B] == 0x1f && fake.registers[DIR_B] == 0x15);
 	free(gpio);
+}
+
+static void test_pca_open_drain_toggle(void)
+{
+	static const struct {
+		const struct gpio_expander_chip *chip;
+		unsigned char out, direction;
+	} cases[] = {
+		{&pca6408a_chip, 0x01, 0x03},
+		{&pca6416a_chip, 0x03, 0x07},
+		{&pcal6524h_chip, 0x05, 0x0d},
+	};
+
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		struct gpio_expander_mock fake = {
+			.device = {
+				.i2c_start = gpio_expander_mock_start, .i2c_stop = gpio_expander_mock_stop,
+				.i2c_write = gpio_expander_mock_write, .i2c_read = gpio_expander_mock_read,
+			},
+		};
+		const unsigned char out = cases[index].out, direction = cases[index].direction;
+		struct gpio_device *pin = gpio_expander_create("gpio{addr=0x34;port=1;pin_bitmask=0x05;opendrain=1}",
+							       &fake.device, cases[index].chip);
+
+		fake.registers[out] = 0xff;
+		fake.registers[direction] = 0xa5;
+		fake.write_status = I2C_NACK;
+		assert(pin && pin->gpio_toggle(pin) == I2C_NACK);
+		assert(fake.registers[out] == 0xff && fake.registers[direction] == 0xa5);
+		fake.write_status = 0;
+		assert(pin->gpio_toggle(pin) == 0);
+		assert(fake.registers[out] == 0xfa && fake.registers[direction] == 0xa0);
+		assert(pin->gpio_toggle(pin) == 0);
+		assert(fake.registers[out] == 0xfa && fake.registers[direction] == 0xa5);
+		pin->opendrain = 0;
+		assert(pin->gpio_toggle(pin) == 0);
+		assert(fake.registers[out] == 0xff && fake.registers[direction] == 0xa5);
+		free(pin);
+	}
 }
 
 void test_i2c_transactions(void)
@@ -657,5 +696,6 @@ void test_i2c_transactions(void)
 	test_at24_errors();
 	test_expander_errors();
 	test_adp5585_toggle();
+	test_pca_open_drain_toggle();
 	free(pac);
 }
