@@ -2126,7 +2126,7 @@ static void test_sample_capture(void)
 	mock_clock = 1000000;
 	mock_io_us = 100;
 	mock_sr_level = mock_srd_level = 1;
-	assert(sample_core_init(&core, &setting, &board) == 0);
+	assert(sample_core_init(&core, &setting, &board, false) == 0);
 	assert(core.num_pacs == 3 && core.num_active_pacs == 2);
 	int shared = core.rails[1].sense[0].pac_index;
 	assert(core.rails[2].sense[0].pac_index == shared);
@@ -2194,7 +2194,7 @@ static void test_sample_hidden_group_member(void)
 	FILE *file = tmpfile();
 
 	mock_clock += 1000000;
-	assert(file && sample_core_init(&core, &setting, &board) == 0);
+	assert(file && sample_core_init(&core, &setting, &board, true) == 0);
 	assert(core.num_active_pacs == 2 && core.num_active_rails == 2 && core.num_dump_rails == 1);
 	core.range_control = 2;
 	assert(sample_core_read(&core) == 0);
@@ -2242,7 +2242,7 @@ static void test_sample_autorange(void)
 	mock_sr_level = mock_srd_level = 1;
 	mock_gpio_writes = 0;
 	mock_clock += 1000000;
-	assert(sample_core_init(&core, &setting, &board) == 0);
+	assert(sample_core_init(&core, &setting, &board, false) == 0);
 	assert(core.num_range_pins == 2 && core.sr_level[0] == 1 && core.sr_level[1] == 1);
 	core.range_control = 2; /* Presentation in uA must not affect decisions. */
 	reads = mock_gpio_reads;
@@ -2293,13 +2293,13 @@ static void test_sample_autorange(void)
 	/* Do not switch a shared GPIO based only on the visible rail. */
 	mappings[1].initinfo = 0;
 	mock_clock += 1000000;
-	assert(sample_core_init(&core, &setting, &board) == 0);
+	assert(sample_core_init(&core, &setting, &board, false) == 0);
 	assert(sample_core_read(&core) == 0 && !core.reset_flag && mock_gpio_writes == 4);
 	sample_core_free(&core);
 
 	setting.rangefixed = 1;
 	mock_clock += 1000000;
-	assert(sample_core_init(&core, &setting, &board) == 0);
+	assert(sample_core_init(&core, &setting, &board, false) == 0);
 	assert(!core.num_range_pins && mock_gpio_writes == 5); /* The fixed GPIO setup. */
 	assert(sample_core_read(&core) == 0 && !core.reset_flag && mock_gpio_writes == 5);
 	sample_core_free(&core);
@@ -2326,7 +2326,7 @@ static void test_sample_independent_range_switch(void)
 	mock_sr_level = mock_srd_level = 1;
 	mock_gpio_writes = 0;
 	mock_clock += 1000000;
-	assert(sample_core_init(&core, &setting, &board) == 0);
+	assert(sample_core_init(&core, &setting, &board, false) == 0);
 
 	mock_range_currents(sense, 700, 900);
 	assert(sample_core_read(&core) == 0 && core.reset_flag);

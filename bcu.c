@@ -2325,7 +2325,7 @@ static void sample_build_show_order(struct sample_core *core)
 
 static int sample_core_init(struct sample_core *core,
 			    struct options_setting *setting,
-			    struct board_info *board)
+			    struct board_info *board, bool sample_groups)
 {
 	memset(core, 0, sizeof(*core));
 	core->setting = setting;
@@ -2337,11 +2337,14 @@ static int sample_core_init(struct sample_core *core,
 		rail_stats_init(&core->stats[i]);
 		core->sr_level[i] = -1;
 	}
-	groups_init(core->groups, MAX_NUMBER_OF_GROUP);
-	core->num_of_groups = parse_groups(core->groups, board);
-	if (core->num_of_groups < 0 || sample_build_plan(core) || sample_sync_ranges(core, 1)) {
-		return -1;
+	if (sample_groups) {
+		groups_init(core->groups, MAX_NUMBER_OF_GROUP);
+		core->num_of_groups = parse_groups(core->groups, board);
+		if (core->num_of_groups < 0)
+			return -1;
 	}
+	if (sample_build_plan(core) || sample_sync_ranges(core, 1))
+		return -1;
 	sample_build_range_groups(core);
 	if (setting->temperature) {
 		int temp = get_item_location("temp", board);
@@ -3047,7 +3050,7 @@ static int monitor(struct options_setting* setting)
 			return -1;
 		}
 	}
-	if (sample_core_init(&core, setting, board) != 0)
+	if (sample_core_init(&core, setting, board, true) != 0)
 		goto out;
 	core.filter_disconnected_rails = 1;
 	if (fptr) {
@@ -3771,7 +3774,7 @@ static int server_capture(server_socket listener, unsigned int port,
 			printf("[%s] Client connected from %s:%u\n", server_log_time(logtime),
 			       inet_ntoa(address.sin_addr), (unsigned int)ntohs(address.sin_port));
 			if (!initialized) {
-				if (sample_core_init(&core, setting, board))
+				if (sample_core_init(&core, setting, board, setting->dump))
 					goto out;
 				initialized = 1;
 				if (setting->dump) {

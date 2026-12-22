@@ -50,6 +50,8 @@ static int capture_transfer(void *bus, int addr, const unsigned char *tx,
 	(void)bus;
 	(void)tx;
 	(void)tx_len;
+	if (addr == 0x11)
+		return -1;
 	assert(addr == 0x10);
 	if (rx_len) {
 		assert(rx_len == 16);
@@ -361,7 +363,7 @@ static void test_reverse_current(void)
 
 	assert(file);
 	capture_reverse_current = 1;
-	assert(sample_core_init(&core, &options, &board) == 0);
+	assert(sample_core_init(&core, &options, &board, false) == 0);
 	assert(sample_core_read(&core) == 0);
 	assert(server_queue_data(&client, &core) == 0);
 	assert(strstr(client.output.data, "RAIL:-328.125000;"));
@@ -431,6 +433,37 @@ static void test_capture_lifecycle(int quit)
 	assert(after_time > before_time);
 }
 
+static void test_network_capture_skips_hidden_group_pac(void)
+{
+	struct mapping mappings[] = {
+		server_mappings[0],
+		{"HIDDEN", power, "/mock-bus/pac1934{group=2;sensor=2;addr=0x11;rsense1=20}", 0},
+		{0},
+	};
+	struct board_power_group groups[] = {{"total", "RAIL,HIDDEN"}, {0}};
+	struct board_info board = {.mappings = mappings, .power_groups = groups};
+	struct sockaddr_in address = {0};
+	struct options_setting options = {0};
+	int listener = test_listen_loopback(&address);
+	int client, status;
+	pid_t child = fork();
+
+	assert(child >= 0);
+	if (!child) {
+		alarm(8);
+		status = server_capture(listener, ntohs(address.sin_port), &options, &board);
+		server_close_socket(listener);
+		_exit(status ? EXIT_FAILURE : EXIT_SUCCESS);
+	}
+	assert(close(listener) == 0);
+	client = test_connect(&address);
+	assert(request_power(client) == 0);
+	assert(send(client, "quit", 4, 0) == 4);
+	expect_socket_end(client);
+	assert(waitpid(child, &status, 0) == child);
+	assert(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS);
+}
+
 int main(void)
 {
 	test_request_stream();
@@ -441,6 +474,7 @@ int main(void)
 	test_reverse_current();
 	test_capture_lifecycle(1);
 	test_capture_lifecycle(0);
+	test_network_capture_skips_hidden_group_pac();
 	puts("Server protocol and capture lifecycle tests passed.");
 	return 0;
 }
