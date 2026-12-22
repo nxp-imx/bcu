@@ -901,6 +901,53 @@ static void test_boot_eeprom_errors(void)
 	mock_eeprom.eeprom_write = NULL;
 }
 
+static int mock_init_values[4];
+static size_t mock_init_writes;
+
+static int mock_init_gpio_write(void *gpio, unsigned char value)
+{
+	struct gpio_device *pin = gpio;
+
+	assert(mock_init_writes < sizeof(mock_init_values) / sizeof(mock_init_values[0]));
+	mock_init_values[mock_init_writes++] = (pin->pin_bitmask << 8) | value;
+	return 0;
+}
+
+static void test_initialize_sparse_gpio_groups(void)
+{
+	struct options_setting setting = {0};
+	struct board_info *board = get_board("imx8dxl_obx");
+	struct mapping *saved = board->mappings;
+	struct mapping mappings[] = {
+		{"late", gpio, "/ft4232h_gpio{channel=0;pin_bitmask=4}", 0xf1},
+		{"first", gpio, "/ft4232h_gpio{channel=0;pin_bitmask=1}", 0x20},
+		{"never", gpio, "/unused", 0x01},
+		{"second", gpio, "/ft4232h_gpio{channel=0;pin_bitmask=2}", 0x21},
+		{0},
+	};
+	struct gpio_device pins[] = {
+		{.gpio_write = mock_init_gpio_write, .pin_bitmask = 4},
+		{.gpio_write = mock_init_gpio_write, .pin_bitmask = 1},
+		{.gpio_write = mock_init_gpio_write, .pin_bitmask = 2},
+	};
+	struct mock_gpio_route routes[] = {
+		{mappings[0].path, &pins[0]}, {mappings[1].path, &pins[1]},
+		{mappings[3].path, &pins[2]}, {0},
+	};
+	const int expected[] = {0x100, 0x2ff, 0x4ff};
+
+	set_options_default(&setting);
+	strcpy(setting.board, board->name);
+	board->mappings = mappings;
+	mock_gpio_routes = routes;
+	mock_init_writes = 0;
+	assert(initialize(&setting, INIT_WITHOUT_BOOTMODE) == 0);
+	assert(mock_init_writes == sizeof(expected) / sizeof(expected[0]));
+	assert(!memcmp(mock_init_values, expected, sizeof(expected)));
+	mock_gpio_routes = NULL;
+	board->mappings = saved;
+}
+
 static int mock_boot_gpio_status;
 
 static int mock_boot_gpio_read(void *gpio, unsigned char *value)
@@ -1025,20 +1072,24 @@ static void test_pulse_errors(void)
 static void test_onoff_without_remote_enable(void)
 {
 	struct options_setting setting = {0};
-	struct gpio_device gpio = {.gpio_write = mock_pulse_write};
+	struct gpio_device onoff_pin = {.gpio_write = mock_init_gpio_write, .pin_bitmask = 1};
+	struct gpio_device reset_pin = {.gpio_write = mock_init_gpio_write, .pin_bitmask = 2};
 	struct board_info *board = get_board("bench_imx6ull");
-	char path[MAX_PATH_LENGTH];
-	struct mock_gpio_route routes[] = {{path, &gpio}, {0}};
+	char onoff_path[MAX_PATH_LENGTH], reset_path[MAX_PATH_LENGTH];
+	struct mock_gpio_route routes[] = {{onoff_path, &onoff_pin}, {reset_path, &reset_pin}, {0}};
 	char *argv[] = {"bcu", "onoff", NULL};
+	const int expected[] = {0x2ff, 0x1ff, 0x100, 0x1ff};
 
 	set_options_default(&setting);
 	strcpy(setting.board, board->name);
 	assert(get_gpio_id("remote_en", board) < 0);
-	assert(get_path(path, "onoff", board) >= 0);
+	assert(get_path(onoff_path, "onoff", board) >= 0);
+	assert(get_path(reset_path, "reset", board) >= 0);
 	mock_gpio_routes = routes;
-	pulse_calls = pulse_fail = 0;
+	mock_init_writes = 0;
 	assert(run_command(find_command("onoff"), &setting, 2, argv) == EXIT_SUCCESS);
-	assert(pulse_calls == 2);
+	assert(mock_init_writes == sizeof(expected) / sizeof(expected[0]));
+	assert(!memcmp(mock_init_values, expected, sizeof(expected)));
 	mock_gpio_routes = NULL;
 }
 
@@ -2161,6 +2212,7 @@ int main(void)
 	test_monitor_terminal_restore(SIGTERM);
 	test_monitor_terminal_restore(SIGPIPE);
 	test_boot_eeprom_errors();
+	test_initialize_sparse_gpio_groups();
 	test_boot_gpio_raw_read();
 	test_command_errors();
 	test_pulse_errors();

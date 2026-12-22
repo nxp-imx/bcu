@@ -172,23 +172,6 @@ int set_path(char* path, char* item_name, struct board_info* board)
 	return 0;
 }
 
-int get_gpio_info_by_initid(char* gpio_name, char* path, int initid, struct board_info* board)
-{
-	int i = 0;
-	while (board->mappings[i].name != NULL)
-	{
-		if (board->mappings[i].type == gpio && (board->mappings[i].initinfo >> 4) == initid)
-		{
-			strcpy(gpio_name, board->mappings[i].name);
-			strcpy(path, board->mappings[i].path);
-			return (board->mappings[i].initinfo) & 0x0F;
-		}
-		i++;
-	}
-
-	return -1;
-}
-
 int get_power_index_by_showid(int showid, struct board_info* board)
 {
 	int i = 0;

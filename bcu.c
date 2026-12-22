@@ -1041,130 +1041,91 @@ static int deinitialize(struct options_setting *setting, int require_remote_en)
 	return status;
 }
 
-static int initialize(struct options_setting* setting, int isreset)
+static int initialize_boot_gpio(struct options_setting *setting,
+				struct board_info *board, int isreset)
 {
-	struct board_info* board = get_board(setting->board);
-	if (board == NULL)
-		return -1;
-	void* head = NULL;
-	void* end_point;
-	char path[MAX_PATH_LENGTH];
-	char name[MAX_MAPPING_NAME_LENGTH];
-	int status = 0, initid = 1, output = 0, k = 0;
+	if (isreset == INIT_WITHOUT_BOOTMODE)
+		return 0;
+	if (setting->boot_mode_hex >= 0)
+		return set_boot_mode(setting);
+	if (isreset == RESET_NOW) {
+		printf("will boot by %sBOOT SWITCH%s\n", g_vt_yellow, g_vt_default);
+		return 0;
+	}
 
+	printf("please give boot_mode, assuming 'sd' this time\n");
+	for (const struct boot_mode *mode = board->boot_modes; mode && mode->name; mode++) {
+		if (!strcmp(mode->name, "sd")) {
+			setting->boot_mode_hex = mode->boot_mode_hex;
+			break;
+		}
+	}
+	if (setting->boot_mode_hex < 0) {
+		printf("could not recognize boot mode: sd, please give boot_mode\n");
+		printf("initialization failed\n");
+		return -1;
+	}
+	for (const struct boot_config *config = board->boot_configs;
+	     config && config->name; config++) {
+		if (strcmp(config->name, "sd"))
+			continue;
+		for (unsigned int index = 0; index < MAX_BOOT_CONFIG_BYTE; index++)
+			setting->boot_config_hex[index] = config->boot_config_hex[index];
+		break;
+	}
+	return set_boot_mode(setting);
+}
+
+static int initialize_gpio(struct options_setting *setting, struct board_info *board,
+			   const struct mapping *mapping, int isreset)
+{
+	const char *name = mapping->name;
+	int output = mapping->initinfo & 0xf;
+	int status;
+
+	if (!strcmp(name, "boot_mode"))
+		return initialize_boot_gpio(setting, board, isreset);
+	if (setting->boot_mode_hex == -1 && !strcmp(name, "mode_dir") &&
+	    isreset != INIT_WITHOUT_BOOTMODE)
+		output = !output;
+
+	status = write_named_gpio(board, mapping->name, output ? 0xff : 0x00);
+	if (status) {
+		printf("set %s %s failed, error = 0x%x\n", name, output ? "high" : "low", status);
+		printf("%sboard initialization failed!%s\n", g_vt_red, g_vt_default);
+		return status;
+	}
+	if (!strcmp(name, "remote_en"))
+		printf("%sENABLE%s remote control\n", g_vt_green, g_vt_default);
+	else
+		printf("set %s %s successfully\n", name, output ? "high" : "low");
+	return 0;
+}
+
+static int initialize(struct options_setting *setting, int isreset)
+{
+	struct board_info *board = get_board(setting->board);
+	int status;
+
+	if (!board)
+		return -1;
 	if (isreset != INIT_WITHOUT_BOOTMODE && setting->boot_mode_hex >= 0 &&
 	    get_mapping_type("boot_mode", board) == boot_eeprom) {
 		status = set_boot_mode(setting);
 		if (status)
 			return status;
 	}
-
-	while (output >= 0)
-	{
-		output = get_gpio_info_by_initid(name, path, initid, board);
-		if (output < 0)
-		{
-			if (!isreset)
-				printf("board initialization finished\n");
-			break;
-		}
-
-		if (strcmp(name, "boot_mode") == 0)
-		{
-			if (isreset == INIT_WITHOUT_BOOTMODE) {
-				initid++;
+	for (int initid = 1; initid <= 0xf; initid++) {
+		for (const struct mapping *entry = board->mappings; entry->name; entry++) {
+			if (entry->type != gpio || (entry->initinfo >> 4) != initid)
 				continue;
-			}
-			if (setting->boot_mode_hex != -1) {
-				status = set_boot_mode(setting);
-				if (status)
-					return status;
-			}
-			else
-			{
-				if (isreset == RESET_NOW)
-				{
-					printf("will boot by %sBOOT SWITCH%s\n", g_vt_yellow, g_vt_default);
-				}
-				else if (isreset == DONT_RESET)
-				{
-					printf("please give boot_mode, assuming 'sd' this time\n");
-					while (board->boot_modes[k].name != NULL)
-					{
-						if (strcmp(board->boot_modes[k].name, "sd") == 0)
-						{
-							setting->boot_mode_hex = board->boot_modes[k].boot_mode_hex;
-							break;
-						}
-						k++;
-					}
-					if (setting->boot_mode_hex != -1) {
-						for (struct boot_config *config = board->boot_configs;
-						     config && config->name; config++) {
-							if (strcmp(config->name, "sd") != 0)
-								continue;
-							for (unsigned int i = 0; i < MAX_BOOT_CONFIG_BYTE; i++)
-								setting->boot_config_hex[i] = config->boot_config_hex[i];
-							break;
-						}
-						status = set_boot_mode(setting);
-						if (status)
-							return status;
-					} else
-					{
-						printf("could not recognize boot mode: sd, please give boot_mode\n");
-						printf("initialization failed\n");
-						return -1;
-					}
-				}
-				else
-				{
-					printf("will not set boot mode\n");
-				}
-			}
-
-			initid++;
-			continue;
+			status = initialize_gpio(setting, board, entry, isreset);
+			if (status)
+				return status;
 		}
-
-		if (setting->boot_mode_hex == -1 && strcmp(name, "mode_dir") == 0 && isreset != INIT_WITHOUT_BOOTMODE)
-		{
-			output = board->mappings[get_gpio_id("mode_dir", board)].initinfo & 0xF ? 0 : 1;
-		}
-
-		end_point = build_device_linkedlist_forward(&head, path);
-		if (end_point == NULL)
-		{
-			printf("initialize: error building device linked list\n");
-			return -1;
-		}
-
-		struct gpio_device* gpio = end_point;
-		if (output)
-			status = gpio->gpio_write(gpio, 0xFF);
-		else
-			status = gpio->gpio_write(gpio, 0x00);
-
-		if (status)
-		{
-			printf("set %s %s failed, error = 0x%x\n", name, output ? "high" : "low", status);
-			printf("%sboard initialization failed!%s\n", g_vt_red, g_vt_default);
-			free_device_linkedlist_backward(end_point);
-			return -1;
-		}
-		else
-		{
-			if (strcmp(name, "remote_en") == 0)
-				printf("%sENABLE%s remote control\n", g_vt_green, g_vt_default);
-			else
-				printf("set %s %s successfully\n", name, output ? "high" : "low");
-		}
-
-		initid++;
-
-		free_device_linkedlist_backward(end_point);
 	}
-
+	if (isreset == DONT_RESET)
+		printf("board initialization finished\n");
 	return 0;
 }
 
