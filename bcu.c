@@ -4489,21 +4489,20 @@ int main(int argc, char** argv)
 		free(setting.dumpname);
 		return EXIT_FAILURE;
 	}
-	if (!command->needs_ftdi_target)
-		goto run;
-	if (selection == NO_USE_AUTO_FIND &&
+	if (command->needs_ftdi_target && selection == NO_USE_AUTO_FIND &&
 	    !GV_LOCATION_ID[0] && check_implicit_ftdi_selection()) {
 		free(setting.dumpname);
 		return EXIT_FAILURE;
 	}
 
-	if (strcmp(setting.board, "imx8dxlevk") == 0 ||
+	if (setting.restore == 1 ||
+	    strcmp(setting.board, "imx8dxlevk") == 0 ||
 	    strcmp(setting.board, "imx8dxlevkc1") == 0 ||
 	    strcmp(setting.board, "imx8dxl_ddr3_evk") == 0)
 		enable_exit_handler = 1;
 
-	if (setting.restore == 1)
-		enable_exit_handler = 1;
+	if (!command->needs_ftdi_target)
+		goto run;
 
 	notice_print(&setting, cmd);
 

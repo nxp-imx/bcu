@@ -39,6 +39,7 @@ static int mock_probe_status;
 static int mock_boot_reads, mock_boot_writes, mock_boot_status;
 static int mock_id_count, mock_id_matches[2], mock_device_lists;
 static int mock_list_mode = LIST_DEVICE_MODE_OUTPUT;
+static int mock_close_channel_b;
 static const char *const mock_ids[] = {"1-2.1", "1-2.2"};
 static const struct ftdi_eeprom_user_area *mock_id_identity;
 
@@ -210,9 +211,9 @@ void test_free_device_linkedlist_backward(struct device *device)
 	mock_path = NULL;
 }
 
-void test_ft4232h_i2c_remove_all(int enable_handler)
+void test_ft4232h_i2c_remove_all(int close_channel_b)
 {
-	(void)enable_handler;
+	mock_close_channel_b = close_channel_b;
 }
 
 int test_ft_list_devices(char ids[][MAX_LOCATION_ID_LENGTH], int *count, int mode)
@@ -2403,15 +2404,18 @@ static void test_invalid_command(int argc, char **argv)
 static void test_config_free_queries(void)
 {
 	struct {
-		char *args[4];
+		char *args[5];
 		int list_mode;
+		int close_channel_b;
 	} queries[] = {
-		{{"bcu", "version", "-board=s32n79rdb", NULL}, -1},
-		{{"bcu", "lsboard", "-board=s32n79rdb", NULL}, -1},
-		{{"bcu", "lsgpio", "-board=s32n79rdb", NULL}, -1},
-		{{"bcu", "lsbootmode", "-board=s32n79rdb", NULL}, -1},
-		{{"bcu", "lsftdi", "-board=s32n79rdb", NULL}, LIST_DEVICE_MODE_PRINT},
-		{{"bcu", "lsftdi", "-auto", NULL}, LIST_DEVICE_MODE_OUTPUT},
+		{{"bcu", "version", "-board=s32n79rdb", NULL}, -1, 0},
+		{{"bcu", "lsboard", "-board=s32n79rdb", NULL}, -1, 0},
+		{{"bcu", "lsgpio", "-board=s32n79rdb", NULL}, -1, 0},
+		{{"bcu", "lsbootmode", "-board=s32n79rdb", NULL}, -1, 0},
+		{{"bcu", "lsftdi", "-board=s32n79rdb", NULL}, LIST_DEVICE_MODE_PRINT, 0},
+		{{"bcu", "lsftdi", "-auto", NULL}, LIST_DEVICE_MODE_OUTPUT, 0},
+		{{"bcu", "lsftdi", "-auto", "-restore", NULL}, LIST_DEVICE_MODE_OUTPUT, 1},
+		{{"bcu", "lsftdi", "-auto", "-board=imx8dxlevk", NULL}, LIST_DEVICE_MODE_OUTPUT, 1},
 	};
 	char home[] = "bcu-query-XXXXXX";
 	char config[sizeof(home) + sizeof("/bcu_config.yaml")];
@@ -2431,17 +2435,25 @@ static void test_config_free_queries(void)
 
 			assert(child >= 0);
 			if (!child) {
+				char **args = queries[index].args;
+				int argc = 0;
+
 				assert(dup2(fileno(output), STDOUT_FILENO) == STDOUT_FILENO);
 				assert((state ? setenv("HOME", home, 1) : unsetenv("HOME")) == 0);
 				mock_build_calls = mock_device_lists = 0;
+				mock_close_channel_b = -1;
 				mock_list_mode = queries[index].list_mode;
 				mock_id_count = mock_list_mode == LIST_DEVICE_MODE_OUTPUT ? 2 : 0;
 				mock_id_matches[0] = 0;
 				mock_id_matches[1] = 1;
 				mock_id_identity = get_board("imx943evk19b1")->eeprom_data;
-				status = bcu_cli_main(3, queries[index].args);
+				while (args[argc])
+					argc++;
+				status = bcu_cli_main(argc, args);
 				assert(mock_device_lists == (mock_list_mode >= 0));
 				assert((mock_build_calls > 0) == (mock_list_mode == LIST_DEVICE_MODE_OUTPUT));
+				terminateBCU();
+				assert(mock_close_channel_b == queries[index].close_channel_b);
 				_exit(status);
 			}
 			assert(waitpid(child, &status, 0) == child);
