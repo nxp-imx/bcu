@@ -2029,6 +2029,38 @@ static void test_sample_capture(void)
 	sample_core_free(&core);
 }
 
+static void test_sample_hidden_group_member(void)
+{
+	struct mapping mappings[] = {
+		{"visible", power, "/mock-bus0/pac1934{group=1;sensor=1;addr=0x10;rsense1=10}", 1},
+		{"hidden_member", power, "/mock-bus1/pac1934{group=2;sensor=2;addr=0x10;rsense1=20}", 0},
+		{"hidden_unused", power, "/mock-bus0/pac1934{group=3;sensor=1;addr=0x11;rsense1=30}", 0},
+		{0},
+	};
+	struct board_power_group groups[] = {{"total", "visible,hidden_member"}, {0}};
+	struct board_info board = {.mappings = mappings, .power_groups = groups};
+	struct options_setting setting = {.use_hwfilter = 1};
+	struct server_client client = {0};
+	struct sample_core core;
+	FILE *file = tmpfile();
+
+	mock_clock += 1000000;
+	assert(file && sample_core_init(&core, &setting, &board) == 0);
+	assert(core.num_active_pacs == 2 && core.num_active_rails == 2 && core.num_dump_rails == 1);
+	core.range_control = 2;
+	assert(sample_core_read(&core) == 0);
+	assert(core.pnow_fwrite[1] != 0 && core.stats[2].data_size == 0);
+	assert(close_enough(core.groups[0].sum, core.pnow_fwrite[0] + core.pnow_fwrite[1]));
+	sample_dump_header(&core, file);
+	rewind(file);
+	expect_csv_line(file, "time(ms),visible voltage(V),visible current(mA),total Power(mW)\n");
+	assert(fclose(file) == 0);
+	assert(server_queue_data(&client, &core) == 0);
+	assert(strstr(client.output.data, ";visible:") && !strstr(client.output.data, ";hidden_"));
+	output_buffer_free(&client.output);
+	sample_core_free(&core);
+}
+
 static void mock_range_currents(uint16_t sense[], double first, double second)
 {
 	/* Two bipolar channels per rail, with 10 and 100 mOhm shunts. */
@@ -2349,6 +2381,7 @@ int main(void)
 	test_sample_alternate_group_validation();
 	test_sample_csv();
 	test_sample_capture();
+	test_sample_hidden_group_member();
 	test_sample_autorange();
 	test_sample_independent_range_switch();
 	test_i2c_transactions();

@@ -1714,6 +1714,7 @@ struct sample_rail {
 	struct sample_channel sense[2]; /* primary and alternate shunt */
 	int sr_gpio[2]; /* SR_ and optional SRD_ */
 	int range_pin;
+	bool sampled;
 };
 
 struct sample_range_pin {
@@ -1931,6 +1932,19 @@ static int sample_build_plan(struct sample_core *core)
 		int ambiguous;
 	} groups[MAX_NUMBER_OF_POWER] = {0};
 	int alternate_groups[MAX_NUMBER_OF_MAPPING];
+	bool group_member[MAX_NUMBER_OF_MAPPING] = {0};
+
+	for (int index = 0; index < core->num_of_groups; index++) {
+		const struct group *group = &core->groups[index];
+
+		for (int member = 0; member < group->num_of_members; member++) {
+			int rail_index = group->member_index[member];
+
+			if (rail_index < 0 || rail_index >= MAX_NUMBER_OF_MAPPING)
+				return -1;
+			group_member[rail_index] = true;
+		}
+	}
 
 	for (int i = 0; board->mappings[i].name; i++) {
 		struct mapping *mapping = &board->mappings[i];
@@ -1939,6 +1953,7 @@ static int sample_build_plan(struct sample_core *core)
 		struct sample_rail *rail;
 		char *leaf;
 		int group, sensor, group2, sensor2;
+		bool sample;
 
 		if (i >= MAX_NUMBER_OF_MAPPING) {
 			return -1;
@@ -1946,11 +1961,12 @@ static int sample_build_plan(struct sample_core *core)
 		if (mapping->type != power) {
 			continue;
 		}
+		sample = get_power_show_id(board, i) || group_member[i];
 		leaf = strrchr(mapping->path, '/');
 		group = leaf && leaf != mapping->path && strncmp(leaf, "/pac1934{", 9) == 0 ?
 			extract_parameter_value(leaf + 1, "group") : -1;
 		if (group < 1 || group > MAX_NUMBER_OF_POWER) {
-			if (!get_power_show_id(board, i)) {
+			if (!sample) {
 				continue;
 			}
 			printf("monitor: invalid PAC1934 group for rail %s\n", mapping->name);
@@ -1969,7 +1985,7 @@ static int sample_build_plan(struct sample_core *core)
 			   strncmp(first->path, route.path, route.bus_len) != 0) {
 			groups[group - 1].ambiguous = 1;
 		}
-		if (!get_power_show_id(board, i)) {
+		if (!sample) {
 			continue;
 		}
 		rail = &core->rails[i];
@@ -2005,6 +2021,7 @@ static int sample_build_plan(struct sample_core *core)
 		rail->sr_gpio[0] = get_item_location(sr_name, board);
 		snprintf(sr_name, sizeof(sr_name), "SRD_%s", mapping->name);
 		rail->sr_gpio[1] = get_item_location(sr_name, board);
+		rail->sampled = true;
 		core->active_rails[core->num_active_rails++] = i;
 	}
 	for (int i = 0; i < core->num_active_rails; i++) {
@@ -2082,16 +2099,17 @@ static void sample_build_range_groups(struct sample_core *core)
 	}
 
 	/* Do not switch a shared shunt without a reading for every affected rail. */
-	for (struct mapping *m = core->board->mappings; m->name; m++) {
+	for (int index = 0; core->board->mappings[index].name; index++) {
 		static const char *const prefixes[] = {"SR_", "SRD_"};
+		const struct mapping *mapping = &core->board->mappings[index];
 
-		if (m->type != power || get_power_show_id(core->board, m - core->board->mappings))
+		if (mapping->type != power || core->rails[index].sampled)
 			continue;
 		for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
 			char name[MAX_MAPPING_NAME_LENGTH + 4];
 			int gpio, pin;
 
-			snprintf(name, sizeof(name), "%s%s", prefixes[i], m->name);
+			snprintf(name, sizeof(name), "%s%s", prefixes[i], mapping->name);
 			gpio = get_item_location(name, core->board);
 			if (gpio < 0)
 				continue;
@@ -2498,14 +2516,8 @@ static int sample_core_read(struct sample_core *core)
 
 	for (int k = 0; k < core->num_of_groups; k++) {
 		core->groups[k].sum = 0;
-		for (int x = 0; x < core->groups[k].num_of_members; x++) {
-			int mi = core->groups[k].member_index[x];
-			double pnow_t = core->pnow[mi];
-			if (core->range_level[mi] == 0x01 ||
-			    core->range_level[mi] == 0x11)
-				pnow_t = core->pnow[mi] / 1000;
-			core->groups[k].sum += pnow_t;
-		}
+		for (int member = 0; member < core->groups[k].num_of_members; member++)
+			core->groups[k].sum += core->pnow_fwrite[core->groups[k].member_index[member]];
 		core->groups[k].max = (core->groups[k].sum > core->groups[k].max) ?
 				      core->groups[k].sum : core->groups[k].max;
 		core->groups[k].min = (core->groups[k].sum < core->groups[k].min) ?
