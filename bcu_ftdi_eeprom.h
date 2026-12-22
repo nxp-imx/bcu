@@ -88,7 +88,10 @@ int bcu_ftdi_eeprom_read(struct eeprom_device *eeprom, unsigned int read_idx,
 			void *read_buf, size_t size);
 int bcu_ftdi_eeprom_print(struct eeprom_device* eeprom);
 int bcu_ftdi_eeprom_write(struct eeprom_device* eeprom, unsigned int write_idx, void* write_buf);
-int bcu_ftdi_eeprom_write_default(struct eeprom_device* eeprom, const struct ftdi_eeprom_user_area* ua_data);
+int bcu_eeprom_valid_revision(const char *revision);
+int bcu_eeprom_valid_usb_serial(const char *serial);
+int bcu_ftdi_eeprom_write_default(struct eeprom_device *eeprom,
+				 const struct ftdi_eeprom_user_area *ua_data, const char *usb_serial);
 int bcu_ftdi_eeprom_update_usr_sn(struct eeprom_device* eeprom, unsigned short ua_sn);
 int bcu_ftdi_eeprom_update_ftdi_sn(struct eeprom_device* eeprom, unsigned char* ftdi_sn);
 int bcu_ftdi_eeprom_update_board_rev(struct eeprom_device* eeprom, unsigned char* ua_sn);

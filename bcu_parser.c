@@ -40,6 +40,7 @@
 #include<errno.h>
 #include<limits.h>
 #include<math.h>
+#include<stdint.h>
 
 #include "bcu_parser.h"
 #include "chip.h"
@@ -337,6 +338,7 @@ void set_options_default(struct options_setting* setting)
 		.output_state = -1,
 		.boot_mode_hex = -1,
 		.eeprom_cfg_addr = -1,
+		.eeprom_usr_sn = -1,
 		.use_bipolar = 1,
 		.use_no_skip = 1,
 		.ptc_temp = -100,
@@ -785,23 +787,28 @@ int parse_options(char* cmd, int argc, char** argv, struct options_setting* sett
 		{
 			setting->eeprom_function = PARSER_EEPROM_READ_TO_FILE;
 		}
-		else if (strncmp(argv[i], "-wsn=", 5) == 0 && strlen(argv[i]) > 5)
+		else if (!strncmp(argv[i], "-wsn=", 5) || !strncmp(argv[i], "-sn=", 4))
 		{
-			setting->eeprom_function = PARSER_EEPROM_UPDATE_USER_SN;
-
-			setting->eeprom_usr_sn = atoi(input);
+			if (parse_delay_ms(input, &setting->eeprom_usr_sn) ||
+			    setting->eeprom_usr_sn > UINT16_MAX) {
+				fprintf(stderr, "EEPROM user serial number must be between 0 and %u\n",
+					(unsigned int)UINT16_MAX);
+				return -1;
+			}
+			if (argv[i][1] == 'w' && setting->eeprom_function != PARSER_EEPROM_WRITE_DEFAULT)
+				setting->eeprom_function = PARSER_EEPROM_UPDATE_USER_SN;
 			printf("eeprom user SN will be set to %d\n", setting->eeprom_usr_sn);
 		}
-		else if (strncmp(argv[i], "-w_ftdi_sn=", 11) == 0 && strlen(argv[i]) > 11)
+		else if (!strncmp(argv[i], "-w_ftdi_sn=", 11))
 		{
-			setting->eeprom_function = PARSER_EEPROM_UPDATE_FTDI_SN;
+			if (!bcu_eeprom_valid_usb_serial(input)) {
+				fprintf(stderr, "FTDI serial number must contain 1 to 6 hexadecimal digits\n");
+				return -1;
+			}
+			if (setting->eeprom_function != PARSER_EEPROM_WRITE_DEFAULT)
+				setting->eeprom_function = PARSER_EEPROM_UPDATE_FTDI_SN;
 			setting->eeprom_ftdi_sn = input;
 			printf("eeprom FTDI SN will be set to %s\n", setting->eeprom_ftdi_sn);
-		}
-		else if (strncmp(argv[i], "-sn=", 4) == 0 && strlen(argv[i]) > 4)
-		{
-			setting->eeprom_usr_sn = atoi(input);
-			printf("eeprom user SN will be set to %d\n", setting->eeprom_usr_sn);
 		}
 		else if (strncmp(argv[i], "-brev=", 6) == 0 && strlen(argv[i]) > 6)
 		{
@@ -809,6 +816,10 @@ int parse_options(char* cmd, int argc, char** argv, struct options_setting* sett
 					       sizeof(setting->eeprom_board_rev),
 					       input, "-brev") < 0)
 			{
+				return -1;
+			}
+			if (!bcu_eeprom_valid_revision(input)) {
+				fprintf(stderr, "Invalid -brev: expected a letter A through O and a digit\n");
 				return -1;
 			}
 			printf("eeprom user board revision will be set to %s\n", setting->eeprom_board_rev);
@@ -819,6 +830,10 @@ int parse_options(char* cmd, int argc, char** argv, struct options_setting* sett
 					       sizeof(setting->eeprom_soc_rev),
 					       input, "-srev") < 0)
 			{
+				return -1;
+			}
+			if (!bcu_eeprom_valid_revision(input)) {
+				fprintf(stderr, "Invalid -srev: expected a letter A through O and a digit\n");
 				return -1;
 			}
 			printf("eeprom user soc revision will be set to %s\n", setting->eeprom_soc_rev);

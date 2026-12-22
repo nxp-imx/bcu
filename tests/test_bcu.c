@@ -293,6 +293,8 @@ static int parse_test_option(const char *prefix, size_t length, int board_id)
 	memcpy(argument, prefix, prefix_length);
 	memset(argument + prefix_length, 'x', length);
 	argument[prefix_length + length] = '\0';
+	if (length == 2 && (!strcmp(prefix, "-brev=") || !strcmp(prefix, "-srev=")))
+		memcpy(argument + prefix_length, "A1", 2);
 	set_options_default(&setting);
 	strcpy(setting.board, "imx943obx");
 	GV_LOCATION_ID[0] = '\0';
@@ -316,7 +318,7 @@ static void test_options_defaults(void)
 
 	set_options_default(&setting);
 	assert(!setting.active_low && !setting.no_release_pins);
-	assert(!setting.eeprom_usr_sn && !setting.eeprom_ftdi_sn);
+	assert(setting.eeprom_usr_sn == -1 && !setting.eeprom_ftdi_sn);
 	assert(!setting.eeprom_board_rev[0] && !setting.eeprom_soc_rev[0]);
 	assert(setting.boot_mode_hex == -1 && setting.eeprom_cfg_addr == -1);
 	assert(setting.use_bipolar && setting.use_no_skip && !setting.dumpname);
@@ -1027,27 +1029,32 @@ static void test_boot_gpio_raw_read(void)
 }
 
 static int mock_identity_reads, mock_identity_writes, mock_erase_status;
+static int mock_identity_read_status, mock_identity_write_status;
+static struct ftdi_eeprom_user_area mock_identity_data;
+static unsigned char mock_identity_serial[BCU_FTDI_EEPROM_SN_LEN];
 
 static int mock_identity_read(void *device, unsigned char *data, unsigned int address,
 			      int size, unsigned char *serial)
 {
 	(void)device;
-	(void)data;
-	(void)address;
-	(void)size;
-	(void)serial;
+	assert(address == BCU_FTDI_EEPROM_UAREA_SADDR && size == BCU_FTDI_EEPROM_USE_LEN);
 	mock_identity_reads++;
-	return -1;
+	if (!mock_identity_read_status) {
+		memcpy(data, &mock_identity_data, sizeof(mock_identity_data));
+		memcpy(serial, mock_identity_serial, sizeof(mock_identity_serial));
+	}
+	return mock_identity_read_status;
 }
 
 static int mock_identity_write(void *device, unsigned char *data, unsigned int address,
 			       int size, unsigned char *serial)
 {
 	(void)device;
-	(void)data;
 	assert(address == BCU_FTDI_EEPROM_UAREA_SADDR && size == BCU_FTDI_EEPROM_USE_LEN && serial);
 	mock_identity_writes++;
-	return 4; /* D2XX errors are positive. */
+	memcpy(&mock_identity_data, data, sizeof(mock_identity_data));
+	memcpy(mock_identity_serial, serial, sizeof(mock_identity_serial));
+	return mock_identity_write_status;
 }
 
 static int mock_identity_erase(void *device)
@@ -1059,7 +1066,7 @@ static int mock_identity_erase(void *device)
 static void test_command_errors(void)
 {
 	struct options_setting setting = {0};
-	struct ftdi_eeprom_user_area template = {0};
+	struct ftdi_eeprom_user_area template = {.config_flag = 1};
 	struct board_info board = {.eeprom_data = &template};
 	char *eeprom_argv[] = {"bcu", "eeprom", NULL};
 	char *gpio_argv[] = {"bcu", "set_gpio", NULL};
@@ -1077,7 +1084,8 @@ static void test_command_errors(void)
 	mock_eeprom.eeprom_write = mock_identity_write;
 	setting.eeprom_function = PARSER_EEPROM_WRITE_DEFAULT;
 	setting.eeprom_usr_sn = 1;
-	assert(eeprom_operation(&setting, &board, &mock_eeprom) != 0);
+	mock_identity_write_status = 4;
+	assert(eeprom_operation(&setting, &board, &mock_eeprom) == 4);
 	assert(mock_identity_writes == 1 && mock_identity_reads == 0);
 	mock_eeprom.eeprom_read = NULL;
 	mock_eeprom.eeprom_write = NULL;
@@ -1088,6 +1096,36 @@ static void test_command_errors(void)
 	setting.output_state = 1;
 	assert(run_command(find_command("set_gpio"), &setting, 2, gpio_argv) == EXIT_FAILURE);
 	mock_build_fails = 0;
+}
+
+static void test_eeprom_default_overrides(void)
+{
+	struct options_setting setting;
+	struct ftdi_eeprom_user_area template = {.config_flag = 1, .sn = 42};
+	struct board_info board = {.eeprom_data = &template};
+	struct eeprom_device device = {.eeprom_write = mock_identity_write, .eeprom_read = mock_identity_read};
+	char *options[] = {"bcu", "eeprom", "-w", "-wsn=0", "-brev=O9", "-srev=B2",
+			   "-w_ftdi_sn=AB1234", NULL};
+	char *invalid[] = {"-sn=-1", "-wsn=65536", "-wsn=2junk", "-brev=P1", "-srev=Aa",
+			   "-w_ftdi_sn=AB12345", "-w_ftdi_sn=xyz"};
+
+	set_options_default(&setting);
+	strcpy(setting.board, "imx91qsb");
+	assert(parse_options("eeprom", 7, options, &setting) == 0);
+	assert(setting.eeprom_function == PARSER_EEPROM_WRITE_DEFAULT);
+	mock_identity_write_status = mock_identity_read_status = 0;
+	mock_identity_writes = mock_identity_reads = 0;
+	assert(eeprom_operation(&setting, &board, &device) == 0);
+	assert(mock_identity_writes == 1 && mock_identity_reads == 2);
+	assert(mock_identity_data.sn == 0x0101 && mock_identity_data.board_rev_c == 15 &&
+	       mock_identity_data.board_rev_n == 10 && mock_identity_data.soc_rev_c == 2 &&
+	       mock_identity_data.soc_rev_n == 3 && !strcmp((char *)mock_identity_serial, "AB1234"));
+	assert(template.sn == 42 && template.board_rev_c == 0);
+	for (size_t index = 0; index < sizeof(invalid) / sizeof(invalid[0]); index++) {
+		char *args[] = {"bcu", "eeprom", "-w", invalid[index], NULL};
+
+		assert(parse_options("eeprom", 4, args, &setting) < 0);
+	}
 }
 
 static int pulse_calls, pulse_fail;
@@ -2257,6 +2295,7 @@ int main(void)
 	test_initialize_sparse_gpio_groups();
 	test_boot_gpio_raw_read();
 	test_command_errors();
+	test_eeprom_default_overrides();
 	test_pulse_errors();
 	test_onoff_without_remote_enable();
 	test_monitor_without_board_controls();

@@ -1393,21 +1393,33 @@ static int eeprom_operation(struct options_setting *setting, struct board_info *
 	switch (setting->eeprom_function) {
 	case PARSER_EEPROM_READ_AND_PRINT:
 		return bcu_ftdi_eeprom_print(eeprom);
-	case PARSER_EEPROM_WRITE_DEFAULT:
-		if (!board->eeprom_data)
+	case PARSER_EEPROM_WRITE_DEFAULT: {
+		struct ftdi_eeprom_user_area data;
+		const char *board_rev = (const char *)setting->eeprom_board_rev;
+		const char *soc_rev = (const char *)setting->eeprom_soc_rev;
+
+		if (!board->eeprom_data || setting->eeprom_usr_sn > UINT16_MAX ||
+		    (*board_rev && !bcu_eeprom_valid_revision(board_rev)) ||
+		    (*soc_rev && !bcu_eeprom_valid_revision(soc_rev)))
 			return -1;
-		status = bcu_ftdi_eeprom_write_default(eeprom, board->eeprom_data);
-		if (!status && setting->eeprom_usr_sn)
-			status = bcu_ftdi_eeprom_update_usr_sn(eeprom, setting->eeprom_usr_sn);
-		if (!status && setting->eeprom_board_rev[0])
-			status = bcu_ftdi_eeprom_update_board_rev(eeprom, setting->eeprom_board_rev);
-		if (!status && setting->eeprom_soc_rev[0])
-			status = bcu_ftdi_eeprom_update_soc_rev(eeprom, setting->eeprom_soc_rev);
+		data = *board->eeprom_data;
+		if (setting->eeprom_usr_sn >= 0)
+			data.sn = setting->eeprom_usr_sn;
+		if (*board_rev) {
+			data.board_rev_c = board_rev[0] - 'A';
+			data.board_rev_n = board_rev[1] - '0';
+		}
+		if (*soc_rev) {
+			data.soc_rev_c = soc_rev[0] - 'A';
+			data.soc_rev_n = soc_rev[1] - '0';
+		}
+		status = bcu_ftdi_eeprom_write_default(eeprom, &data, setting->eeprom_ftdi_sn);
 		if (!status)
 			status = bcu_ftdi_eeprom_print(eeprom);
 		if (!status)
 			printf("Wrote %s default values to EEPROM\n", setting->board);
 		return status;
+	}
 	case PARSER_EEPROM_UPDATE_USER_SN:
 		status = bcu_ftdi_eeprom_update_usr_sn(eeprom, setting->eeprom_usr_sn);
 		return status ? status : bcu_ftdi_eeprom_print(eeprom);
@@ -1441,6 +1453,8 @@ static int eeprom(struct options_setting *setting)
 		int status;
 
 		if (m->type != ftdi_eeprom && m->type != bcu_eeprom)
+			continue;
+		if (setting->eeprom_function == PARSER_EEPROM_UPDATE_FTDI_SN && m->type != ftdi_eeprom)
 			continue;
 		found = 1;
 		printf("\n>>>>>> Registered %s EEPROM on board >>>>>>\n",

@@ -293,19 +293,55 @@ static int write_user_area(struct eeprom_device *eeprom, const struct ftdi_eepro
 			   unsigned char *ftdi_sn)
 {
 	struct ftdi_eeprom_user_area encoded = *data;
+	unsigned char readback[BCU_FTDI_EEPROM_USE_LEN], serial[BCU_FTDI_EEPROM_SN_LEN] = {0};
+	int status;
 
+	if (data->config_flag == 0 || data->config_flag == 3)
+		return BCU_EEPROM_INVALID;
 	data_add_1(&encoded);
-	return eeprom->eeprom_write(eeprom, (unsigned char *)&encoded, BCU_FTDI_EEPROM_UAREA_SADDR,
-				    BCU_FTDI_EEPROM_USE_LEN, ftdi_sn);
+	status = eeprom->eeprom_write(eeprom, (unsigned char *)&encoded, BCU_FTDI_EEPROM_UAREA_SADDR,
+				      sizeof(encoded), ftdi_sn);
+	if (status)
+		return status;
+	status = eeprom->eeprom_read(eeprom, readback, BCU_FTDI_EEPROM_UAREA_SADDR,
+				     sizeof(readback), serial);
+	if (status)
+		return status;
+	if (memcmp(readback, &encoded, sizeof(encoded)) ||
+	    (!eeprom->device.parent && strncmp((char *)serial, (char *)ftdi_sn, sizeof(serial)))) {
+		fprintf(stderr, "EEPROM readback does not match the written data\n");
+		return -1;
+	}
+	return 0;
 }
 
-int bcu_ftdi_eeprom_write_default(struct eeprom_device* eeprom, const struct ftdi_eeprom_user_area* ua_data)
+int bcu_eeprom_valid_revision(const char *revision)
+{
+	return revision && strlen(revision) == 2 && revision[0] >= 'A' && revision[0] <= 'O' &&
+	       revision[1] >= '0' && revision[1] <= '9';
+}
+
+int bcu_eeprom_valid_usb_serial(const char *serial)
+{
+	size_t length = serial ? strspn(serial, "0123456789ABCDEFabcdef") : 0;
+
+	return length && length < BCU_FTDI_EEPROM_SN_LEN && !serial[length];
+}
+
+int bcu_ftdi_eeprom_write_default(struct eeprom_device *eeprom,
+				 const struct ftdi_eeprom_user_area *ua_data, const char *usb_serial)
 {
 	unsigned char sn[BCU_FTDI_EEPROM_SN_LEN] = {0};
 
 	if (!ua_data)
 		return -1;
-	bcu_random_sn(sn, sizeof(sn));
+	if (usb_serial) {
+		if (!bcu_eeprom_valid_usb_serial(usb_serial))
+			return -1;
+		strcpy((char *)sn, usb_serial);
+	} else {
+		bcu_random_sn(sn, sizeof(sn));
+	}
 	return write_user_area(eeprom, ua_data, sn);
 }
 
@@ -356,8 +392,8 @@ int bcu_ftdi_eeprom_write(struct eeprom_device* eeprom, unsigned int write_idx, 
 		eeprom_ua_data->sn = temp;
 		break;
 	case ftdi_eeprom_ftdi_sn:
-		if (!write_buf || !memchr(write_buf, '\0', BCU_FTDI_EEPROM_SN_LEN)) {
-			fprintf(stderr, "FTDI EEPROM serial number is too long\n");
+		if (!bcu_eeprom_valid_usb_serial(write_buf)) {
+			fprintf(stderr, "Invalid FTDI EEPROM serial number\n");
 			return -1;
 		}
 		strcpy((char *)serial, (const char *)write_buf);

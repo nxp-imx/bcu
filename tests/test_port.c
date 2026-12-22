@@ -376,7 +376,9 @@ static void test_blank_ftdi_eeprom(void)
 static struct {
 	struct eeprom_device device;
 	unsigned char bytes[BCU_FTDI_EEPROM_USE_LEN];
+	unsigned char serial[BCU_FTDI_EEPROM_SN_LEN];
 	int read_status, write_status, writes;
+	int corrupt_data, corrupt_serial;
 } user_area;
 
 static int user_area_read(void *device, unsigned char *data, unsigned int addr, int size, unsigned char *serial)
@@ -385,7 +387,11 @@ static int user_area_read(void *device, unsigned char *data, unsigned int addr, 
 	if (user_area.read_status)
 		return user_area.read_status;
 	memcpy(data, user_area.bytes, sizeof(user_area.bytes));
-	memcpy(serial, "AB1234", BCU_FTDI_EEPROM_SN_LEN);
+	memcpy(serial, user_area.serial, sizeof(user_area.serial));
+	if (user_area.corrupt_data)
+		data[0] ^= 0x04;
+	if (user_area.corrupt_serial)
+		serial[0] ^= 0x01;
 	return 0;
 }
 
@@ -395,6 +401,7 @@ static int user_area_write(void *device, unsigned char *data, unsigned int addr,
 	assert(memchr(serial, '\0', BCU_FTDI_EEPROM_SN_LEN));
 	user_area.writes++;
 	memcpy(user_area.bytes, data, sizeof(user_area.bytes));
+	memcpy(user_area.serial, serial, sizeof(user_area.serial));
 	return user_area.write_status;
 }
 
@@ -419,12 +426,19 @@ static void test_eeprom_user_area(void)
 	assert(bcu_ftdi_eeprom_update_usr_sn(&user_area.device, sn) == FTDI_EEPROM_NOT_PROGRAMMED && !user_area.writes);
 	/* On an unprogrammed chip the explicit default write does not need a read. */
 	user_area.write_status = 12;
-	assert(bcu_ftdi_eeprom_write_default(&user_area.device, &defaults) == 12);
+	assert(bcu_ftdi_eeprom_write_default(&user_area.device, &defaults, NULL) == 12);
 	memcpy(first_write, user_area.bytes, sizeof(first_write));
 	user_area.write_status = 0;
-	assert(bcu_ftdi_eeprom_write_default(&user_area.device, &defaults) == 0);
-	assert(user_area.writes == 2 && memcmp(first_write, user_area.bytes, sizeof(first_write)) == 0);
+	assert(bcu_ftdi_eeprom_write_default(&user_area.device, &defaults, NULL) == FTDI_EEPROM_NOT_PROGRAMMED);
 	user_area.read_status = 0;
+	user_area.corrupt_data = 1;
+	assert(bcu_ftdi_eeprom_write_default(&user_area.device, &defaults, NULL) < 0);
+	user_area.corrupt_data = 0;
+	user_area.corrupt_serial = 1;
+	assert(bcu_ftdi_eeprom_write_default(&user_area.device, &defaults, NULL) < 0);
+	user_area.corrupt_serial = 0;
+	assert(bcu_ftdi_eeprom_write_default(&user_area.device, &defaults, NULL) == 0);
+	assert(user_area.writes == 5 && !memcmp(first_write, user_area.bytes, sizeof(first_write)));
 	assert(bcu_eeprom_checkboard(&user_area.device, &expected_board) == 0);
 	expected_board.board_rev_n++;
 	assert(bcu_eeprom_checkboard(&user_area.device, &expected_board) == -11);
