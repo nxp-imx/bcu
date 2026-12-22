@@ -3033,6 +3033,7 @@ static int monitor(struct options_setting* setting)
 	unsigned long times = 0;
 	int name_width = get_max_power_name_length(board);
 	int narrow_terminal = 0;
+	int status = -1;
 	FILE* fptr = NULL;
 
 	name_width = name_width > 25 ? 25 : name_width < 8 ? 8 : name_width;
@@ -3046,10 +3047,13 @@ static int monitor(struct options_setting* setting)
 		}
 	}
 	if (sample_core_init(&core, setting, board) != 0)
-		goto err_out;
+		goto out;
 	core.filter_disconnected_rails = 1;
-	if (setting->dump == 1)
+	if (fptr) {
 		sample_dump_header(&core, fptr);
+		if (ferror(fptr))
+			goto csv_error;
+	}
 	avgstart = core.start;
 	maxminstart = core.start;
 
@@ -3064,12 +3068,15 @@ static int monitor(struct options_setting* setting)
 		int available_height = 0;
 		int sample_status = sample_core_read(&core);
 		if (sample_status < 0)
-			goto err_out;
+			goto out;
 		if (sample_status > 0)
 			continue;
 
-		if (setting->dump == 1)
+		if (fptr) {
 			sample_dump_row(&core, fptr);
+			if (ferror(fptr))
+				goto csv_error;
+		}
 		times++;
 
 		get_msecond(&now_display);
@@ -3169,7 +3176,7 @@ static int monitor(struct options_setting* setting)
 
 				sample_release_path(&core);
 				if (reset(&reset_setting))
-					goto err_out;
+					goto out;
 				ft4232h_i2c_remove_all(enable_exit_handler);
 				for (int i = 0; i < core.num_pacs; i++) {
 					core.pacs[i].configured = 0;
@@ -3194,7 +3201,7 @@ static int monitor(struct options_setting* setting)
 				printf("\nSimulate pressing the ON/OFF button once shortly%s\n", g_vt_clear_line);
 				sample_release_path(&core);
 				if (onoff(setting, 500, DONT_INIT))
-					goto err_out;
+					goto out;
 				break;
 			default:
 				break;
@@ -3221,7 +3228,7 @@ static int monitor(struct options_setting* setting)
 				setting->ptc_temp = num / 100.0;
 				sample_release_path(&core);
 				if (ptc_set_current_temperature(setting))
-					goto err_out;
+					goto out;
 			} else {
 				printf("This board has no PTC device%s\n", g_vt_clear_line);
 			}
@@ -3232,7 +3239,7 @@ static int monitor(struct options_setting* setting)
 			int sr_index = monitor_range_rail(&core, ch);
 
 			if (sr_index >= 0 && sample_toggle_range(&core, sr_index)) {
-				goto err_out;
+				goto out;
 			}
 		}
 		if (candisplay || show_progress) {
@@ -3240,25 +3247,27 @@ static int monitor(struct options_setting* setting)
 		}
 	}
 
-	monitor_terminal_leave();
-	sample_core_free(&core);
-	if (setting->dump == 1)
-	{
+	if (fptr) {
 		sample_dump_summary(&core, fptr);
-		fclose(fptr);
+		if (ferror(fptr))
+			goto csv_error;
 	}
-	printf("%s", g_vt_clear);
-	printf("%s", g_vt_home);
-	output_buffer_free(&frame);
-	return 0;
+	status = 0;
+	goto out;
 
-err_out:
+csv_error:
+	perror(setting->dumpname);
+out:
 	monitor_terminal_leave();
 	sample_core_free(&core);
-	if (fptr)
-		fclose(fptr);
+	if (fptr && fclose(fptr)) {
+		perror(setting->dumpname);
+		status = -1;
+	}
+	if (!status)
+		printf("%s%s", g_vt_clear, g_vt_home);
 	output_buffer_free(&frame);
-	return -1;
+	return status;
 }
 
 

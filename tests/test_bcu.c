@@ -1196,6 +1196,17 @@ static void test_monitor_without_board_controls(void)
 	clearerr(stdin);
 }
 
+static void test_monitor_dump_close_failure(void)
+{
+	struct options_setting setting = {.dump = 1, .nodisplay = 1, .dumpname = "/dev/full"};
+
+	strcpy(setting.board, "imx8mpddr4");
+	GV_MONITOR_TERMINATED = 0;
+	mock_monitor_stop_after = 1;
+	assert(monitor(&setting) < 0 && !mock_monitor_stop_after);
+	GV_MONITOR_TERMINATED = 0;
+}
+
 static void strip_monitor_vt(char *text)
 {
 	char *plain = text;
@@ -2393,6 +2404,7 @@ int main(void)
 	test_pulse_errors();
 	test_onoff_without_remote_enable();
 	test_monitor_without_board_controls();
+	test_monitor_dump_close_failure();
 	test_monitor_layout();
 	test_exit_pin_name_bounds();
 	test_group_member_mapping_index();
