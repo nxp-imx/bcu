@@ -60,7 +60,7 @@ struct i2c_device {
 	int (*i2c_write)(void*, unsigned char, int);
 	int (*i2c_start)(void*);
 	int (*i2c_stop)(void*); //sending Start/Stop Condition
-	/* Register/command write, optionally followed by a repeated-start read. */
+	/* Write, read, or combined transfer; a slave NACK returns I2C_NACK. */
 	int (*i2c_transfer)(void *bus, int addr, const unsigned char *tx, int tx_len,
 			    unsigned char *rx, int rx_len);
 	int frequency_khz; // frequency in KHz of the SCL line; ensure compatibility over a wide range of used devices

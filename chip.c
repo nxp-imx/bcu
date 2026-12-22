@@ -870,21 +870,23 @@ static int ft4232h_i2c_transfer(void *ft4232h, int addr, const unsigned char *tx
 			       (MAX_TX + 2) * MPSSE_WRITE_SIZE + MAX_RX * MPSSE_READ_SIZE + 2];
 	unsigned char response[MAX_TX + 2 + MAX_RX + 1];
 	unsigned char *end = commands;
-	int ack_count;
+	int ack_count = 0;
 	int len;
 
-	if (addr < 0 || addr > 0x7f || !tx || tx_len < 1 || tx_len > MAX_TX ||
-	    rx_len < 0 || rx_len > MAX_RX || (rx_len && !rx)) {
+	if (addr < 0 || addr > 0x7f || tx_len < 0 || tx_len > MAX_TX || (tx_len && !tx) ||
+	    rx_len < 0 || rx_len > MAX_RX || (rx_len && !rx) || (!tx_len && !rx_len)) {
 		return -1;
 	}
 	end = mpsse_i2c_start(ft, end);
-	end = mpsse_i2c_write_byte(ft, end, addr << 1);
-	for (int i = 0; i < tx_len; i++) {
-		end = mpsse_i2c_write_byte(ft, end, tx[i]);
+	if (tx_len) {
+		end = mpsse_i2c_write_byte(ft, end, addr << 1);
+		for (int index = 0; index < tx_len; index++)
+			end = mpsse_i2c_write_byte(ft, end, tx[index]);
+		ack_count = 1 + tx_len;
 	}
-	ack_count = 1 + tx_len;
 	if (rx_len) {
-		end = mpsse_i2c_start(ft, end);
+		if (tx_len)
+			end = mpsse_i2c_start(ft, end);
 		end = mpsse_i2c_write_byte(ft, end, (addr << 1) | 1);
 		ack_count++;
 		for (int i = 0; i < rx_len; i++) {
@@ -903,7 +905,7 @@ static int ft4232h_i2c_transfer(void *ft4232h, int addr, const unsigned char *tx
 	}
 	for (int i = 0; i < ack_count; i++) {
 		if (response[i] & 1) {
-			return -1;
+			return I2C_NACK;
 		}
 	}
 	if (rx_len) {
@@ -1365,8 +1367,11 @@ static unsigned char gpio_expander_reg(const struct gpio_expander *exp,
 static int gpio_expander_read_reg(struct i2c_device *parent, int addr,
 				  unsigned char reg, unsigned char *value)
 {
-	int status = parent->i2c_start(parent);
+	int status;
 
+	if (parent->i2c_transfer)
+		return parent->i2c_transfer(parent, addr, &reg, 1, value, 1);
+	status = parent->i2c_start(parent);
 	if (!status)
 		status = parent->i2c_write(parent, (unsigned char)(addr << 1), I2C_TYPE_GPIO);
 	if (!status)
@@ -1383,8 +1388,12 @@ static int gpio_expander_read_reg(struct i2c_device *parent, int addr,
 static int gpio_expander_write_reg(struct i2c_device *parent, int addr,
 				   unsigned char reg, unsigned char value)
 {
-	int status = parent->i2c_start(parent);
+	const unsigned char cmd[] = {reg, value};
+	int status;
 
+	if (parent->i2c_transfer)
+		return parent->i2c_transfer(parent, addr, cmd, sizeof(cmd), NULL, 0);
+	status = parent->i2c_start(parent);
 	if (!status)
 		status = parent->i2c_write(parent, (unsigned char)(addr << 1), I2C_TYPE_GPIO);
 	if (!status)
@@ -1397,8 +1406,11 @@ static int gpio_expander_write_reg(struct i2c_device *parent, int addr,
 static int gpio_expander_read_direct(struct i2c_device *parent, int addr,
 				     unsigned char *value)
 {
-	int status = parent->i2c_start(parent);
+	int status;
 
+	if (parent->i2c_transfer)
+		return parent->i2c_transfer(parent, addr, NULL, 0, value, 1);
+	status = parent->i2c_start(parent);
 	if (!status)
 		status = parent->i2c_write(parent, (unsigned char)((addr << 1) | 1), I2C_TYPE_GPIO);
 	if (!status)
@@ -1409,8 +1421,11 @@ static int gpio_expander_read_direct(struct i2c_device *parent, int addr,
 static int gpio_expander_write_direct(struct i2c_device *parent, int addr,
 				      unsigned char value)
 {
-	int status = parent->i2c_start(parent);
+	int status;
 
+	if (parent->i2c_transfer)
+		return parent->i2c_transfer(parent, addr, &value, 1, NULL, 0);
+	status = parent->i2c_start(parent);
 	if (!status)
 		status = parent->i2c_write(parent, (unsigned char)(addr << 1), I2C_TYPE_GPIO);
 	if (!status)

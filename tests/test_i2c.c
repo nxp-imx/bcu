@@ -277,13 +277,13 @@ static void test_pin_and_init_errors(void)
 	control.enabled = 0;
 }
 
-static void prepare_io(int acks, int has_data)
+static void prepare_io(int acks, int data_len)
 {
 	memset(&mock, 0, sizeof(mock));
 	memset(mock.reply, 0x80, acks); /* Only the low bit carries slave ACK/NACK. */
-	if (has_data)
-		memcpy(mock.reply + acks, sample, sizeof(sample));
-	mock.reply_len = acks + (has_data ? sizeof(sample) : 0) + 1;
+	if (data_len)
+		memcpy(mock.reply + acks, sample, data_len);
+	mock.reply_len = acks + data_len + 1;
 	mock.reply[mock.reply_len - 1] = 0xa5; /* Post-STOP pin sample, not an ACK. */
 }
 
@@ -330,15 +330,19 @@ static void expect_write_byte(int *pos, unsigned char data)
 	expect_pins(pos, VALUE_SCLLOW_SDAHIGH, DIRECTION_SCLOUT_SDAOUT);
 }
 
-static void expect_frame(int addr, unsigned char reg, int read_len, int reads)
+static void expect_transfer(int addr, const unsigned char *tx, int tx_len, int read_len, int reads)
 {
 	int pos = 0;
 
 	expect_start(&pos);
-	expect_write_byte(&pos, addr << 1);
-	expect_write_byte(&pos, reg);
+	if (tx_len) {
+		expect_write_byte(&pos, addr << 1);
+		for (int index = 0; index < tx_len; index++)
+			expect_write_byte(&pos, tx[index]);
+	}
 	if (read_len) {
-		expect_start(&pos);
+		if (tx_len)
+			expect_start(&pos);
 		expect_write_byte(&pos, (addr << 1) | 1);
 		for (int i = 0; i < read_len; i++) {
 			expect_pins(&pos, VALUE_SCLLOW_SDALOW, DIRECTION_SCLOUT_SDAIN);
@@ -359,6 +363,11 @@ static void expect_frame(int addr, unsigned char reg, int read_len, int reads)
 	expect_byte(&pos, MPSSE_CMD_SEND_IMMEDIATE);
 	assert(pos == mock.command_len);
 	expect_io(reads, 0);
+}
+
+static void expect_frame(int addr, unsigned char reg, int read_len, int reads)
+{
+	expect_transfer(addr, &reg, 1, read_len, reads);
 }
 
 static void expect_pac_block(struct pac1934 *pac, int reg, int reads)
@@ -396,7 +405,7 @@ static void test_muxes(struct i2c_device *bus)
 		assert(mux != NULL);
 		expect_frame(0x70, select[i], 0, 1); /* Select with its own STOP. */
 
-		prepare_io(3, 1);
+		prepare_io(3, sizeof(sample));
 		assert(mux->i2c_device.i2c_transfer(mux, PAC_ADDR, &reg, 1, data, sizeof(data)) == 0);
 		expect_frame(PAC_ADDR, reg, sizeof(sample), 1);
 		assert(memcmp(data, sample, sizeof(data)) == 0);
@@ -526,6 +535,41 @@ static void test_at24_errors(void)
 	assert(at24cxx_write(at24, data, 7, sizeof(data), NULL) == 0);
 	assert(at24_io.stops == 2 && at24_io.writes == 6);
 	free(at24);
+}
+
+static void test_expander_batch(struct i2c_device *bus)
+{
+	const unsigned char cmd[] = {0x07, 0x95};
+	unsigned char data;
+
+	for (int nack = -1; nack < 3; nack++) {
+		prepare_io(3, 1);
+		if (nack >= 0)
+			mock.reply[nack] |= 1;
+		data = 0xff;
+		assert(gpio_expander_read_reg(bus, 0x20, cmd[0], &data) == (nack < 0 ? 0 : I2C_NACK));
+		assert(data == (nack < 0 ? sample[0] : 0xff));
+		expect_frame(0x20, cmd[0], 1, 1);
+	}
+	prepare_io(3, 1);
+	mock.reply_len--;
+	assert(gpio_expander_read_reg(bus, 0x20, cmd[0], &data) == -1 && data == 0xff);
+	expect_io(RETRIED, 1);
+
+	prepare_io(3, 0);
+	assert(!gpio_expander_write_reg(bus, 0x20, cmd[0], cmd[1]));
+	expect_transfer(0x20, cmd, sizeof(cmd), 0, 1);
+	prepare_io(3, 0);
+	mock.reply[2] |= 1;
+	assert(gpio_expander_write_reg(bus, 0x20, cmd[0], cmd[1]) == I2C_NACK);
+	expect_transfer(0x20, cmd, sizeof(cmd), 0, 1);
+
+	prepare_io(1, 1);
+	assert(!gpio_expander_read_direct(bus, 0x24, &data) && data == sample[0]);
+	expect_transfer(0x24, NULL, 0, 1, 1);
+	prepare_io(2, 0);
+	assert(!gpio_expander_write_direct(bus, 0x24, cmd[1]));
+	expect_frame(0x24, cmd[1], 0, 1);
 }
 
 static void test_expander_errors(void)
@@ -715,32 +759,32 @@ void test_i2c_transactions(void)
 		assert(nack >= 0 ? status < 0 : status == 0);
 		expect_frame(PAC_ADDR, 0, 0, 1);
 	}
-	prepare_io(3, 1);
+	prepare_io(3, sizeof(sample));
 	expect_pac_block(pac, 0x07, 1);
 	pac->power_device.power_set_hwfilter(pac, 1);
-	prepare_io(3, 1);
+	prepare_io(3, sizeof(sample));
 	expect_pac_block(pac, 0x0f, 1);
-	prepare_io(3, 1);
+	prepare_io(3, sizeof(sample));
 	mock.read_limit = 7;
 	mock.empty_read = 2; /* Status-only USB packet between response fragments. */
 	expect_pac_block(pac, 0x0f, 4);
 
 	for (int nack = 0; nack < 3; nack++) {
-		prepare_io(3, 1);
+		prepare_io(3, sizeof(sample));
 		mock.reply[nack] |= 1;
 		expect_rejected_block(&bus);
 		expect_io(1, 0); /* All data and the STOP sample are drained even on NACK. */
 	}
-	prepare_io(3, 1);
+	prepare_io(3, sizeof(sample));
 	mock.reply_len--; /* Data alone is insufficient without the STOP sample. */
 	expect_rejected_block(&bus);
 	expect_io(RETRIED, 1);
-	prepare_io(3, 1);
+	prepare_io(3, sizeof(sample));
 	mock.short_write_at = 1;
 	expect_rejected_block(&bus);
 	expect_io(0, 1);
 
-	prepare_io(3, 1);
+	prepare_io(3, sizeof(sample));
 	mock.reply_len -= 3;
 	assert(pac->power_device.power_get_data(pac, &data) < 0);
 	for (int i = 0; i < 4; i++)
@@ -750,6 +794,7 @@ void test_i2c_transactions(void)
 	test_muxes(&bus.i2c_device);
 	test_at24_transport(&bus.i2c_device);
 	test_at24_errors();
+	test_expander_batch(&bus.i2c_device);
 	test_expander_errors();
 	test_adp5585_toggle();
 	test_pca_open_drain_toggle();
