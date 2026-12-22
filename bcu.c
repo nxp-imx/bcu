@@ -191,7 +191,6 @@ static void print_help(char* cmd)
 
 static int lsgpio(struct options_setting* setting)
 {
-	setting->no_release_pins = 1;
 	struct board_info* board = get_board(setting->board);
 	if (board == NULL)
 		return -1;
@@ -210,7 +209,6 @@ static int lsgpio(struct options_setting* setting)
 
 static void lsboard(struct options_setting* setting)
 {
-	setting->no_release_pins = 1;
 	printf("\nlist of supported board model:\n\n");
 	for (int i = 0; i < num_of_boards; i++)
 	{
@@ -4053,7 +4051,6 @@ static int lsftdi(struct options_setting *setting)
 	char ids[MAX_NUMBER_OF_USB_DEVICES][MAX_LOCATION_ID_LENGTH];
 	int count = 0;
 
-	setting->no_release_pins = 1;
 	if (!setting->auto_find_board)
 		return ft_list_devices(ids, &count, LIST_DEVICE_MODE_PRINT);
 	if (ft_list_devices(ids, &count, LIST_DEVICE_MODE_OUTPUT) ||
@@ -4203,7 +4200,7 @@ static int cmd_get_boot_mode(struct options_setting *setting, int argc, char **a
 
 static int cmd_help(struct options_setting *setting, int argc, char **argv)
 {
-	setting->no_release_pins = 1;
+	(void)setting;
 	if (argc == 2)
 		print_help(NULL);
 	if (argc == 3)
@@ -4293,7 +4290,6 @@ static int cmd_lsbootmode(struct options_setting *setting, int argc, char **argv
 {
 	(void)argc;
 	(void)argv;
-	setting->no_release_pins = 1;
 	return lsbootmode(setting, LSBOOTMODE_NSHOWID) < 0 ? -1 : 0;
 }
 
@@ -4327,9 +4323,9 @@ static int cmd_deinit(struct options_setting *setting, int argc, char **argv)
 
 static int cmd_version(struct options_setting *setting, int argc, char **argv)
 {
+	(void)setting;
 	(void)argc;
 	(void)argv;
-	setting->no_release_pins = 1;
 	return 0;
 }
 
@@ -4379,13 +4375,13 @@ static int run_command(const struct command *command, struct options_setting *se
 		       int argc, char **argv)
 {
 	int status = command->handler(setting, argc, argv);
-	int released = release_pins_before_exit(setting);
+	int released = command->needs_ftdi_target ? release_pins_before_exit(setting) : 0;
 
 	if (status || released < 0) {
 		fprintf(stderr, "%s failed (%d)\n", command->name, status ? status : released);
 		return EXIT_FAILURE;
 	}
-	if (!released && !setting->no_release_pins) {
+	if (command->needs_ftdi_target && !released && !setting->no_release_pins) {
 		printf("No pins release before exit required.\n");
 	}
 	printf("done\n");
@@ -4420,6 +4416,8 @@ static int validate_board_identity(struct options_setting *setting, int selectio
 
 int main(int argc, char** argv)
 {
+	int status;
+
 	setbuf(stdin, NULL);
 	setbuf(stdout, NULL);
 
@@ -4465,7 +4463,7 @@ int main(int argc, char** argv)
 		print_help(NULL);
 		return EXIT_FAILURE;
 	}
-	if (get_yaml_file_path(yamfile, sizeof(yamfile)))
+	if (command->needs_ftdi_target && get_yaml_file_path(yamfile, sizeof(yamfile)))
 		return EXIT_FAILURE;
 
 	atexit(terminateBCU);
@@ -4488,7 +4486,9 @@ int main(int argc, char** argv)
 		free(setting.dumpname);
 		return EXIT_FAILURE;
 	}
-	if (command->needs_ftdi_target && selection == NO_USE_AUTO_FIND &&
+	if (!command->needs_ftdi_target)
+		goto run;
+	if (selection == NO_USE_AUTO_FIND &&
 	    !GV_LOCATION_ID[0] && check_implicit_ftdi_selection()) {
 		free(setting.dumpname);
 		return EXIT_FAILURE;
@@ -4505,7 +4505,7 @@ int main(int argc, char** argv)
 	notice_print(&setting, cmd);
 
 	/* Allow the EEPROM command to operate on an unverified identity. */
-	if (command->needs_ftdi_target && strcmp(cmd, "eeprom") &&
+	if (strcmp(cmd, "eeprom") &&
 	    strcmp(setting.board, "imx8mpevk") &&
 	    strcmp(setting.board, "imx8dxl_ddr3_evk") &&
 	    strcmp(setting.board, "imx8mpddr3l") &&
@@ -4541,8 +4541,8 @@ int main(int argc, char** argv)
 		break;
 	}
 
-	int status = run_command(command, &setting, argc, argv);
-
+run:
+	status = run_command(command, &setting, argc, argv);
 	free(setting.dumpname);
 	return status;
 }

@@ -51,6 +51,9 @@ no matching identity or a failed EEPROM probe are still listed by location
 ID, without guessing their model. A successful FTDI enumeration returns
 success even if no device is found or identified.
 
+Listing commands and `bcu version` do not require or create a user
+configuration file.
+
 For a known board without an identity EEPROM (such as `imx8mpevk`), specify
 `-board=BOARD_MODEL -id=LOCATION_ID` when running a board command. You can
 also use `-auto -board=BOARD_MODEL` if exactly one connected device can be

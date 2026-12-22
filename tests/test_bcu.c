@@ -38,6 +38,7 @@ static int mock_build_calls;
 static int mock_probe_status;
 static int mock_boot_reads, mock_boot_writes, mock_boot_status;
 static int mock_id_count, mock_id_matches[2], mock_device_lists;
+static int mock_list_mode = LIST_DEVICE_MODE_OUTPUT;
 static const char *const mock_ids[] = {"1-2.1", "1-2.2"};
 static const struct ftdi_eeprom_user_area *mock_id_identity;
 
@@ -216,7 +217,7 @@ void test_ft4232h_i2c_remove_all(int enable_handler)
 
 int test_ft_list_devices(char ids[][MAX_LOCATION_ID_LENGTH], int *count, int mode)
 {
-	assert(mode == LIST_DEVICE_MODE_OUTPUT);
+	assert(mode == mock_list_mode);
 	mock_device_lists++;
 	if (mock_id_count < 0) {
 		*count = 0;
@@ -2369,6 +2370,59 @@ static void test_invalid_command(int argc, char **argv)
 	assert(fclose(output) == 0);
 }
 
+static void test_config_free_queries(void)
+{
+	struct {
+		char *args[4];
+		int list_mode;
+	} queries[] = {
+		{{"bcu", "version", "-board=s32n79rdb", NULL}, -1},
+		{{"bcu", "lsboard", "-board=s32n79rdb", NULL}, -1},
+		{{"bcu", "lsgpio", "-board=s32n79rdb", NULL}, -1},
+		{{"bcu", "lsbootmode", "-board=s32n79rdb", NULL}, -1},
+		{{"bcu", "lsftdi", "-board=s32n79rdb", NULL}, LIST_DEVICE_MODE_PRINT},
+		{{"bcu", "lsftdi", "-auto", NULL}, LIST_DEVICE_MODE_OUTPUT},
+	};
+	char home[] = "bcu-query-XXXXXX";
+	char config[sizeof(home) + sizeof("/bcu_config.yaml")];
+	FILE *output = tmpfile();
+
+	assert(output && fflush(NULL) == 0 && mkdtemp(home));
+	snprintf(config, sizeof(config), "%s/bcu_config.yaml", home);
+	for (int state = 0; state < 3; state++) {
+		if (state == 2) {
+			FILE *file = fopen(config, "w");
+
+			assert(file && fputs("invalid: [\n", file) >= 0 && fclose(file) == 0);
+		}
+		for (size_t index = 0; index < sizeof(queries) / sizeof(queries[0]); index++) {
+			int status;
+			pid_t child = fork();
+
+			assert(child >= 0);
+			if (!child) {
+				assert(dup2(fileno(output), STDOUT_FILENO) == STDOUT_FILENO);
+				assert((state ? setenv("HOME", home, 1) : unsetenv("HOME")) == 0);
+				mock_build_calls = mock_device_lists = 0;
+				mock_list_mode = queries[index].list_mode;
+				mock_id_count = mock_list_mode == LIST_DEVICE_MODE_OUTPUT ? 2 : 0;
+				mock_id_matches[0] = 0;
+				mock_id_matches[1] = 1;
+				mock_id_identity = get_board("imx943evk19b1")->eeprom_data;
+				status = bcu_cli_main(3, queries[index].args);
+				assert(mock_device_lists == (mock_list_mode >= 0));
+				assert((mock_build_calls > 0) == (mock_list_mode == LIST_DEVICE_MODE_OUTPUT));
+				_exit(status);
+			}
+			assert(waitpid(child, &status, 0) == child);
+			assert(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS);
+		}
+		if (state < 2)
+			assert(access(config, F_OK) < 0 && errno == ENOENT);
+	}
+	assert(fclose(output) == 0 && unlink(config) == 0 && rmdir(home) == 0);
+}
+
 static void test_ambiguous_ftdi_command(void)
 {
 	FILE *output = tmpfile();
@@ -2453,6 +2507,7 @@ int main(void)
 	test_redirected_help();
 	test_invalid_command(4, upgrade);
 	test_invalid_command(3, uuu);
+	test_config_free_queries();
 	test_ambiguous_ftdi_command();
 	test_board_lookup();
 	test_mapping_path_replacement();
