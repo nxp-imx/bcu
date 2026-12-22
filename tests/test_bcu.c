@@ -1103,12 +1103,21 @@ static void test_eeprom_default_overrides(void)
 {
 	struct options_setting setting;
 	struct ftdi_eeprom_user_area template = {.config_flag = 1, .sn = 42};
+	struct ftdi_eeprom_user_area expected;
 	struct board_info board = {.eeprom_data = &template};
 	struct eeprom_device device = {.eeprom_write = mock_identity_write, .eeprom_read = mock_identity_read};
-	char *options[] = {"bcu", "eeprom", "-w", "-wsn=0", "-brev=O9", "-srev=B2",
-			   "-w_ftdi_sn=AB1234", NULL};
+	char *options[] = {"bcu", "eeprom", "-w_ftdi_sn=AB1234", "-w", "-sn=0",
+			   "-brev=O9", "-srev=B2", NULL};
 	char *invalid[] = {"-sn=-1", "-wsn=65536", "-wsn=2junk", "-brev=P1", "-srev=Aa",
 			   "-w_ftdi_sn=AB12345", "-w_ftdi_sn=xyz"};
+	struct {
+		char *option;
+		int operation;
+		const char *usb_serial;
+	} updates[] = {
+		{"-wsn=123", PARSER_EEPROM_UPDATE_USER_SN, "AB1234"},
+		{"-w_ftdi_sn=CD5678", PARSER_EEPROM_UPDATE_FTDI_SN, "CD5678"},
+	};
 
 	set_options_default(&setting);
 	strcpy(setting.board, "imx91qsb");
@@ -1122,6 +1131,27 @@ static void test_eeprom_default_overrides(void)
 	       mock_identity_data.board_rev_n == 10 && mock_identity_data.soc_rev_c == 2 &&
 	       mock_identity_data.soc_rev_n == 3 && !strcmp((char *)mock_identity_serial, "AB1234"));
 	assert(template.sn == 42 && template.board_rev_c == 0);
+
+	expected = mock_identity_data;
+	expected.sn = 123 + 0x0101;
+	for (size_t index = 0; index < sizeof(updates) / sizeof(updates[0]); index++) {
+		char *args[] = {"bcu", "eeprom", updates[index].option, "-w", NULL};
+
+		set_options_default(&setting);
+		strcpy(setting.board, "imx91qsb");
+		assert(parse_options("eeprom", 4, args, &setting) == 0);
+		assert(setting.eeprom_function == PARSER_EEPROM_WRITE_DEFAULT);
+
+		args[2] = "-w";
+		args[3] = updates[index].option;
+		assert(parse_options("eeprom", 4, args, &setting) == 0);
+		assert(setting.eeprom_function == updates[index].operation);
+		mock_identity_writes = mock_identity_reads = 0;
+		assert(eeprom_operation(&setting, &board, &device) == 0);
+		assert(mock_identity_writes == 1 && mock_identity_reads == 3);
+		assert(!memcmp(&mock_identity_data, &expected, sizeof(expected)));
+		assert(!strcmp((char *)mock_identity_serial, updates[index].usb_serial));
+	}
 	for (size_t index = 0; index < sizeof(invalid) / sizeof(invalid[0]); index++) {
 		char *args[] = {"bcu", "eeprom", "-w", invalid[index], NULL};
 

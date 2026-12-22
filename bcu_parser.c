@@ -795,7 +795,7 @@ int parse_options(char* cmd, int argc, char** argv, struct options_setting* sett
 					(unsigned int)UINT16_MAX);
 				return -1;
 			}
-			if (argv[i][1] == 'w' && setting->eeprom_function != PARSER_EEPROM_WRITE_DEFAULT)
+			if (argv[i][1] == 'w')
 				setting->eeprom_function = PARSER_EEPROM_UPDATE_USER_SN;
 			printf("eeprom user SN will be set to %d\n", setting->eeprom_usr_sn);
 		}
@@ -805,8 +805,7 @@ int parse_options(char* cmd, int argc, char** argv, struct options_setting* sett
 				fprintf(stderr, "FTDI serial number must contain 1 to 6 hexadecimal digits\n");
 				return -1;
 			}
-			if (setting->eeprom_function != PARSER_EEPROM_WRITE_DEFAULT)
-				setting->eeprom_function = PARSER_EEPROM_UPDATE_FTDI_SN;
+			setting->eeprom_function = PARSER_EEPROM_UPDATE_FTDI_SN;
 			setting->eeprom_ftdi_sn = input;
 			printf("eeprom FTDI SN will be set to %s\n", setting->eeprom_ftdi_sn);
 		}
