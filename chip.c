@@ -150,8 +150,6 @@ void *pct2075_create(char *chip_specification, void *parent)
 	temp->temp_dev.temp_read = temp_read;
 	temp->temp_dev.temp_enable = temp_enable;
 	temp->addr = extract_parameter_value(chip_specification, "addr");
-	// printf("AT24CXX created!\n");
-	printf("Temp was initialized!!!\n");
 	return temp;
 }
 
